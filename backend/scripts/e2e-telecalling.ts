@@ -3038,6 +3038,7 @@ async function main(): Promise<void> {
       ['hrReports', () => import('./e2e/hrReports')],
       ['hrCompOff', () => import('./e2e/hrCompOff')],
       ['hrAccount', () => import('./e2e/hrAccount')],
+      ['hrLeaveLedger', () => import('./e2e/hrLeaveLedger')],
       ['stockbot', () => import('./e2e/stockbot')],
     ];
 

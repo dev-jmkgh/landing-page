@@ -50,6 +50,8 @@ export interface HrUserRow extends RowDataPacket {
   exit_date: string | null;
   employment_type: HrEmploymentType;
   employment_status: HrEmploymentStatus;
+  confirmed_on: string | null;
+  notice_from: string | null;
   date_of_birth: string | null;
   address: string | null;
   emergency_contact_name: string | null;
@@ -75,6 +77,8 @@ const HR_USER_COLUMNS = `
   DATE_FORMAT(u.joining_date, '%Y-%m-%d')  AS joining_date,
   DATE_FORMAT(u.exit_date, '%Y-%m-%d')     AS exit_date,
   u.employment_type, u.employment_status,
+  DATE_FORMAT(u.confirmed_on, '%Y-%m-%d')  AS confirmed_on,
+  DATE_FORMAT(u.notice_from, '%Y-%m-%d')   AS notice_from,
   DATE_FORMAT(u.date_of_birth, '%Y-%m-%d') AS date_of_birth,
   u.address, u.emergency_contact_name, u.emergency_contact_phone,
   u.deleted_at, u.deleted_by_name
@@ -127,6 +131,8 @@ export function toHrProfile(row: HrUserRow): HrEmployeeProfile {
     exitDate: row.exit_date,
     employmentType: row.employment_type,
     employmentStatus: row.employment_status,
+    confirmedOn: row.confirmed_on,
+    noticeFrom: row.notice_from,
     dateOfBirth: row.date_of_birth,
     address: row.address,
     emergencyContactName: row.emergency_contact_name,

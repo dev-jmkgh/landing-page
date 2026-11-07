@@ -13,12 +13,16 @@ import {
   countRequestsForType,
   deleteAllocation,
   deleteHoliday,
+  findAccrualType,
   findHoliday,
   findHolidayOn,
   findLeaveType,
   insertHoliday,
+  insertLedgerEntry,
   insertLeaveType,
   leaveTypeClashes,
+  ledgerPage,
+  ledgerTotals,
   listLeaveTypes,
   listRequests,
   updateHoliday,
@@ -30,18 +34,32 @@ import {
   adminRequestsQuerySchema,
   allocationQuerySchema,
   allocationSchema,
+  approvalPreviewQuerySchema,
+  approveSchema,
   createLeaveTypeSchema,
   decisionSchema,
   holidaySchema,
+  ledgerAdjustmentSchema,
+  ledgerQuerySchema,
   updateHolidaySchema,
   updateLeaveTypeSchema,
   yearQuerySchema,
   type AllocationInput,
+  type ApprovalPreviewQuery,
+  type ApproveInput,
   type CreateLeaveTypeInput,
   type DecisionInput,
+  type LedgerAdjustmentInput,
   type UpdateLeaveTypeInput,
 } from './leave.schema';
-import { balancesWithAllocationsFor, decideLeave, findLeaveRequest, humanDate } from './leave.service';
+import {
+  balancesWithAllocationsFor,
+  dayCount,
+  decideLeave,
+  findLeaveRequest,
+  humanDate,
+  previewApproval,
+} from './leave.service';
 
 /**
  * Leave types, allocations, requests and holidays — admin portal, mounted at `/api/admin/hr`.
@@ -83,6 +101,13 @@ const NO_QUOTA_FOR_ARRANGEMENTS =
  */
 const COMP_OFF_NOT_ALLOCATED =
   'Compensatory leave has no quota. It is earned by working a full day on a weekly off or holiday.';
+
+/*
+ * Earned Leave has no yearly quota either: it is credited a day a month and kept in a ledger
+ * (migration 039). An opening balance or a correction is an adjustment in that ledger.
+ */
+const ACCRUAL_NOT_ALLOCATED =
+  'Earned Leave has no annual quota. It is credited 1 day a month; set an opening balance with an adjustment.';
 
 /* -------------------------------------------------------------------------- */
 /* Leave types                                                                 */
@@ -165,6 +190,27 @@ hrLeaveAdminRouter.patch(
       }
       if (input.allowHalfDay === true) {
         const message = 'Compensatory leave is taken as a whole day, one for each full day worked.';
+        throw badRequest(message, { allowHalfDay: message });
+      }
+    }
+
+    /*
+     * Earned Leave's rules are its accounting: always paid leave (its unpaid days are the
+     * ones past the balance), no quota, whole days so a day is either paid or not.
+     */
+    if (current.monthlyAccrual) {
+      if (input.kind !== undefined && input.kind !== 'leave') {
+        throw badRequest('Earned Leave is always leave.', { kind: 'Earned Leave is always leave.' });
+      }
+      if (input.isPaid === false) {
+        const message = 'Earned Leave is paid leave. Days approved past the balance are the unpaid ones.';
+        throw badRequest(message, { isPaid: message });
+      }
+      if (input.annualQuota !== undefined && input.annualQuota !== null) {
+        throw badRequest(ACCRUAL_NOT_ALLOCATED, { annualQuota: ACCRUAL_NOT_ALLOCATED });
+      }
+      if (input.allowHalfDay === true) {
+        const message = 'Earned Leave is taken in whole days, so each day is either paid from the balance or not.';
         throw badRequest(message, { allowHalfDay: message });
       }
     }
@@ -262,6 +308,9 @@ hrLeaveAdminRouter.put(
     if (type.isCompOff) {
       throw badRequest(COMP_OFF_NOT_ALLOCATED, { leaveTypeId: COMP_OFF_NOT_ALLOCATED });
     }
+    if (type.monthlyAccrual) {
+      throw badRequest(ACCRUAL_NOT_ALLOCATED, { leaveTypeId: ACCRUAL_NOT_ALLOCATED });
+    }
 
     const before = (await allocationsFor(input.userId, input.year)).get(type.id) ?? null;
 
@@ -337,38 +386,182 @@ hrLeaveAdminRouter.get(
   }),
 );
 
-for (const decision of ['approve', 'reject'] as const) {
-  hrLeaveAdminRouter.post(
-    `/leave-requests/:id/${decision}`,
-    ...write(),
-    validateBody(decisionSchema),
-    asyncHandler(async (request, response) => {
-      const id = parseId(request.params.id);
-      const { note } = request.body as DecisionInput;
+/**
+ * What approving would do, before the administrator confirms: the days, the Earned Leave
+ * balance and the paid / loss-of-pay split, for the dates and paid days in the query (the
+ * request as asked when they are left out). `problems` lists every reason it would fail.
+ */
+hrLeaveAdminRouter.get(
+  '/leave-requests/:id/approval-preview',
+  requireRole('supervisor'),
+  validateQuery(approvalPreviewQuerySchema),
+  asyncHandler(async (request, response) => {
+    const id = parseId(request.params.id);
+    const { startDate, endDate, paidDays } = response.locals.query as ApprovalPreviewQuery;
+    response.json({ success: true, ...(await previewApproval(id, { startDate, endDate, paidDays })) });
+  }),
+);
 
-      const decided = await decideLeave(
-        id,
-        decision,
-        { type: 'admin', id: request.actor!.id, name: request.actor!.name },
+/** The audit's one-line range: `2026-11-10` or `2026-11-10 to 2026-11-12`. */
+const auditRange = (start: string, end: string) => `${start}${end !== start ? ` to ${end}` : ''}`;
+
+/**
+ * Approves — as asked, or with other dates (fewer days, or moved), or for Earned Leave with
+ * fewer days paid than the balance would cover. Days not paid are loss of pay.
+ */
+hrLeaveAdminRouter.post(
+  '/leave-requests/:id/approve',
+  ...write(),
+  validateBody(approveSchema),
+  asyncHandler(async (request, response) => {
+    const id = parseId(request.params.id);
+    const { note, startDate, endDate, paidDays } = request.body as ApproveInput;
+
+    const decided = await decideLeave(
+      id,
+      'approve',
+      { type: 'admin', id: request.actor!.id, name: request.actor!.name },
+      note,
+      { startDate, endDate, paidDays },
+    );
+
+    const changed = decided.requested
+      ? `, changed from ${auditRange(decided.requested.startDate, decided.requested.endDate)}`
+      : '';
+    const unpaid = decided.unpaidDays ? `, ${dayCount(decided.unpaidDays)} unpaid` : '';
+    await recordAudit({
+      actor: request.actor!,
+      action: 'hr_leave_approved',
+      entityType: 'hr_leave_request',
+      entityId: id,
+      summary: `Approved ${decided.leaveType.name} for ${decided.employeeName} (${auditRange(
+        decided.startDate,
+        decided.endDate,
+      )}${changed}${unpaid})`,
+      meta: {
+        days: decided.days,
+        paidDays: decided.paidDays,
+        unpaidDays: decided.unpaidDays,
+        unpaidFrom: decided.unpaidFrom,
+        requested: decided.requested,
         note,
-      );
+      },
+      ipAddress: clientIp(request),
+    });
 
-      await recordAudit({
-        actor: request.actor!,
-        action: decision === 'approve' ? 'hr_leave_approved' : 'hr_leave_rejected',
-        entityType: 'hr_leave_request',
-        entityId: id,
-        summary: `${decision === 'approve' ? 'Approved' : 'Rejected'} ${decided.leaveType.name} for ${
-          decided.employeeName
-        } (${decided.startDate}${decided.endDate !== decided.startDate ? ` to ${decided.endDate}` : ''})`,
-        meta: { days: decided.days, note },
-        ipAddress: clientIp(request),
-      });
+    response.json({ success: true, request: decided });
+  }),
+);
 
-      response.json({ success: true, request: decided });
-    }),
-  );
+hrLeaveAdminRouter.post(
+  '/leave-requests/:id/reject',
+  ...write(),
+  validateBody(decisionSchema),
+  asyncHandler(async (request, response) => {
+    const id = parseId(request.params.id);
+    const { note } = request.body as DecisionInput;
+
+    const decided = await decideLeave(
+      id,
+      'reject',
+      { type: 'admin', id: request.actor!.id, name: request.actor!.name },
+      note,
+    );
+
+    await recordAudit({
+      actor: request.actor!,
+      action: 'hr_leave_rejected',
+      entityType: 'hr_leave_request',
+      entityId: id,
+      summary: `Rejected ${decided.leaveType.name} for ${decided.employeeName} (${auditRange(
+        decided.startDate,
+        decided.endDate,
+      )})`,
+      meta: { days: decided.days, note },
+      ipAddress: clientIp(request),
+    });
+
+    response.json({ success: true, request: decided });
+  }),
+);
+
+/* -------------------------------------------------------------------------- */
+/* The Earned Leave ledger                                                     */
+/* -------------------------------------------------------------------------- */
+
+async function accrualTypeOrFail() {
+  const type = await findAccrualType();
+  if (!type) throw notFound('There is no Earned Leave type.');
+  return type;
 }
+
+/**
+ * One employee's Earned Leave account, newest first, a page at a time, each line with the
+ * balance after it. `balance` is the account's balance now.
+ */
+hrLeaveAdminRouter.get(
+  '/leave-ledger',
+  requireRole('supervisor'),
+  validateQuery(ledgerQuerySchema),
+  asyncHandler(async (_request, response) => {
+    const { userId, page, pageSize } = response.locals.query as z.infer<typeof ledgerQuerySchema>;
+    const employee = await findEmployee(userId);
+    if (!employee) throw notFound('Employee not found.');
+    const type = await accrualTypeOrFail();
+    response.json({ success: true, leaveType: type, ...(await ledgerPage(userId, type.id, { page, pageSize })) });
+  }),
+);
+
+/**
+ * An administrator's adjustment to an Earned Leave account: an opening balance carried over
+ * from before, or a correction. Audited with the balance before and after.
+ */
+hrLeaveAdminRouter.post(
+  '/leave-ledger/adjustments',
+  ...write(),
+  validateBody(ledgerAdjustmentSchema),
+  asyncHandler(async (request, response) => {
+    const input = request.body as LedgerAdjustmentInput;
+
+    const employee = await findEmployee(input.userId);
+    if (!employee) throw notFound('Employee not found.');
+    if (employee.deleted_at) {
+      throw conflict(`${employee.name} has been deleted, so their leave can no longer be changed.`, 'employee_deleted');
+    }
+    const type = await accrualTypeOrFail();
+
+    const entryDate = input.entryDate ?? companyToday();
+    if (entryDate > companyToday()) {
+      throw badRequest('An adjustment cannot be dated in the future.', { entryDate: 'Choose today or an earlier date.' });
+    }
+
+    const before = (await ledgerTotals(null, input.userId, type.id)).balance;
+    await insertLedgerEntry(null, {
+      userId: input.userId,
+      leaveTypeId: type.id,
+      entryDate,
+      kind: 'adjustment',
+      days: input.days,
+      note: input.note,
+      createdByName: request.actor!.name,
+    });
+    const after = (await ledgerTotals(null, input.userId, type.id)).balance;
+
+    await recordAudit({
+      actor: request.actor!,
+      action: 'hr_leave_ledger_adjusted',
+      entityType: 'hr_leave_ledger',
+      entityId: input.userId,
+      summary: `Adjusted ${type.name} for ${employee.name} (${employee.employee_code}) by ${
+        input.days > 0 ? '+' : ''
+      }${input.days} days: ${before} → ${after}`,
+      meta: { userId: input.userId, days: input.days, entryDate, note: input.note, before, after },
+      ipAddress: clientIp(request),
+    });
+
+    response.status(201).json({ success: true, balance: after });
+  }),
+);
 
 /* -------------------------------------------------------------------------- */
 /* Holidays                                                                    */

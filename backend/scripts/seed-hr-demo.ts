@@ -198,13 +198,11 @@ async function main(): Promise<void> {
       [date, name, optional],
     );
   }
-  await q("UPDATE hr_leave_types SET annual_quota = 12 WHERE code IN ('CL', 'SL')");
-  await q("UPDATE hr_leave_types SET annual_quota = 15 WHERE code = 'EL'");
+  // Earned Leave is the one leave with a balance (migration 039): credited monthly, kept in
+  // a ledger. Casual, Sick and Unpaid leave are switched off.
   const leaveType = async (code: string) =>
     (await q('SELECT id FROM hr_leave_types WHERE code = ?', [code]))[0]?.id as number;
-  const CL = await leaveType('CL');
-  const SL = await leaveType('SL');
-  const LWP = await leaveType('LWP');
+  const EL = await leaveType('EL');
   const WFH = await leaveType('WFH');
 
   /* ---- people ---- */
@@ -338,42 +336,68 @@ async function main(): Promise<void> {
     status: 'pending' | 'approved' | 'rejected' | 'cancelled',
     reason: string,
     halfDay: 'none' | 'first_half' | 'second_half' = 'none',
+    /** Earned Leave approved: how many of the days are paid from the balance (the rest is loss of pay). */
+    paidDays: number | null = null,
   ) => {
     // Never on a day the person has attendance for: the demo must not contradict itself.
     await q('DELETE FROM hr_attendance WHERE user_id = ? AND work_date BETWEEN ? AND ?', [people[key], start, end]);
-    await q(
+    // Leave is decided by HR on the admin portal; work from home by the team manager.
+    const byManager = typeId === WFH;
+    const decided = status === 'approved' || status === 'rejected';
+    const pay = status === 'approved' && paidDays !== null ? { paid: paidDays, unpaid: days - paidDays } : null;
+    const result = await q(
       `INSERT INTO hr_leave_requests
-         (user_id, leave_type_id, start_date, end_date, half_day, days, reason, status,
-          reviewed_by, reviewer_type, reviewer_name, reviewed_at, review_note, cancelled_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP() - INTERVAL 20 DAY)`,
+         (user_id, leave_type_id, start_date, end_date, half_day, days, paid_days, unpaid_days, unpaid_from,
+          reason, status, reviewed_by, reviewer_type, reviewer_name, reviewed_at, review_note, cancelled_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP() - INTERVAL 20 DAY)`,
       [
-        people[key], typeId, start, end, halfDay, days, reason, status,
-        status === 'approved' || status === 'rejected' ? people.vikram : null,
-        status === 'approved' || status === 'rejected' ? 'manager' : null,
-        status === 'approved' || status === 'rejected' ? 'Vikram Rao' : null,
-        status === 'approved' || status === 'rejected' ? new Date() : null,
+        people[key], typeId, start, end, halfDay, days,
+        pay ? pay.paid : null, pay ? pay.unpaid : null, pay && pay.unpaid > 0 ? start : null,
+        reason, status,
+        decided ? (byManager ? people.vikram : null) : null,
+        decided ? (byManager ? 'manager' : 'admin') : null,
+        decided ? (byManager ? 'Vikram Rao' : 'HR Admin') : null,
+        decided ? new Date() : null,
         status === 'rejected' ? 'Quarter-end close — please pick another week.' : null,
         status === 'cancelled' ? new Date() : null,
       ],
     );
+    if (pay && pay.paid > 0) {
+      await q(
+        `INSERT INTO hr_leave_ledger (user_id, leave_type_id, entry_date, entry_kind, days, leave_request_id, note, created_by_name)
+         VALUES (?, ?, ?, 'debit', ?, ?, ?, 'HR Admin')`,
+        [people[key], typeId, today, -pay.paid, result.insertId, `Leave ${start}`],
+      );
+    }
   };
+
+  /* Opening Earned Leave balances, as HR would enter them with "Adjust balance". */
+  for (const [key, days] of [['anita', 8], ['vikram', 6], ['kavya', 4], ['arjun', 0.5], ['farhan', 3]] as const) {
+    if (!people[key]) continue;
+    await q(
+      `INSERT INTO hr_leave_ledger (user_id, leave_type_id, entry_date, entry_kind, days, note, created_by_name)
+       VALUES (?, ?, ?, 'adjustment', ?, 'Opening balance carried over', 'HR Admin')`,
+      [people[key], EL, `${lastMonth}-01`, days],
+    );
+  }
   const workday = (date: string) => {
     let d = date;
     while (weekday(d) === 0 || holidaySet.has(d)) d = addDays(d, 1);
     return d;
   };
   const kavyaLeave = workday(`${lastMonth}-08`);
-  await leave('kavya', CL, kavyaLeave, kavyaLeave, 1, 'approved', 'Family function');
+  await leave('kavya', EL, kavyaLeave, kavyaLeave, 1, 'approved', 'Family function', 'none', 1);
+  // Past the balance (half a day left): approved as loss of pay.
   const arjunUnpaid = workday(`${lastMonth}-22`);
-  await leave('arjun', LWP, arjunUnpaid, arjunUnpaid, 1, 'approved', 'Personal work');
-  const sickHalf = workday(`${lastMonth}-25`);
-  await leave('kavya', SL, sickHalf, sickHalf, 0.5, 'approved', 'Doctor’s appointment', 'first_half');
+  await leave('arjun', EL, arjunUnpaid, arjunUnpaid, 1, 'approved', 'Personal work', 'none', 0);
+  const kavyaSecond = workday(`${lastMonth}-25`);
+  await leave('kavya', EL, kavyaSecond, kavyaSecond, 1, 'approved', 'Doctor’s appointment', 'none', 1);
   const future = workday(addDays(today, 6));
-  await leave('arjun', CL, future, future, 1, 'pending', 'Bank and registration work');
-  await leave('kavya', CL, workday(addDays(today, 14)), workday(addDays(today, 14)), 1, 'pending', 'Travel home');
-  await leave('farhan', SL, workday(addDays(today, 3)), workday(addDays(today, 3)), 1, 'rejected', 'Planned check-up');
+  await leave('arjun', EL, future, future, 1, 'pending', 'Bank and registration work');
+  await leave('kavya', EL, workday(addDays(today, 14)), workday(addDays(today, 14)), 1, 'pending', 'Travel home');
+  await leave('farhan', EL, workday(addDays(today, 3)), workday(addDays(today, 3)), 1, 'rejected', 'Planned check-up');
   await leave('sneha', WFH, workday(addDays(today, 2)), workday(addDays(today, 2)), 1, 'approved', 'Home visit for paperwork');
-  await leave('vikram', CL, workday(addDays(today, 20)), workday(addDays(today, 20)), 1, 'cancelled', 'Plans changed');
+  await leave('vikram', EL, workday(addDays(today, 20)), workday(addDays(today, 20)), 1, 'cancelled', 'Plans changed');
 
   /* ---- HR requests ---- */
   const request = async (key: string, category: string, subject: string, details: string, status: string, payload: object | null = null) => {

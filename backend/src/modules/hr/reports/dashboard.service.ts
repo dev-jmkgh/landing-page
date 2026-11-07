@@ -25,7 +25,7 @@ import {
 import type { HrActor } from '../hrAuth.service';
 import type { Holiday, LeaveBalance } from '../leave/leave.schema';
 import { countPendingRequests as countPendingLeave } from '../leave/leave.repository';
-import { balancesFor, nextApprovedLeave, pendingLeaveCount } from '../leave/leave.service';
+import { nextApprovedLeave, pendingLeaveCount } from '../leave/leave.service';
 import {
   countUnreadHrNotifications,
   latestHrNotifications,
@@ -70,7 +70,7 @@ export type EmployeeDashboard = {
   };
   leave: {
     year: number;
-    /** TRACKED `kind='leave'` types only, at most four. Empty when HR tracks none. */
+    /** Always empty: the employee is not shown a leave balance (migration 039). */
     balances: LeaveBalance[];
     /** Own requests waiting for a decision, every kind. */
     pendingRequests: number;
@@ -91,7 +91,6 @@ export type EmployeeDashboard = {
   team: { pendingApprovals: number; leave: number; regularisations: number } | null;
 };
 
-const MAX_BALANCES = 4;
 const UPCOMING_HOLIDAYS = 3;
 
 /**
@@ -145,7 +144,6 @@ export async function employeeDashboard(actor: HrActor): Promise<EmployeeDashboa
     day,
     assignment,
     missingPunch,
-    balances,
     pendingRequests,
     nextApproved,
     openRequests,
@@ -158,7 +156,6 @@ export async function employeeDashboard(actor: HrActor): Promise<EmployeeDashboa
     todayFor(userId),
     assignmentFor(userId),
     missingPunchFor(userId),
-    balancesFor(userId, year),
     pendingLeaveCount(userId),
     // Ends today or later, so leave already under way counts: "on leave until Friday".
     nextApprovedLeave(userId),
@@ -192,12 +189,9 @@ export async function employeeDashboard(actor: HrActor): Promise<EmployeeDashboa
     },
     leave: {
       year,
-      balances: balances
-        .filter((balance) => balance.tracked && balance.leaveType.kind === 'leave')
-        // Compensatory leave only once some has been earned: a 0 for everybody who has
-        // never worked a weekly off would only be noise.
-        .filter((balance) => !balance.leaveType.isCompOff || (balance.entitled ?? 0) > 0)
-        .slice(0, MAX_BALANCES),
+      // Always empty: balances are for HR to see, not the employee (migration 039). Kept in
+      // the shape so app builds that read it render nothing rather than fail.
+      balances: [],
       pendingRequests,
       nextApproved,
     },

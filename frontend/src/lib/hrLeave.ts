@@ -68,6 +68,12 @@ export type LeaveType = {
    * given a quota or half days, and decided by HR only. Fixed by the system.
    */
   isCompOff: boolean;
+  /**
+   * Earned Leave: 1 day credited for each calendar month worked with no loss of pay, kept
+   * in a ledger and carried forward. No quota or allocation; days approved past the
+   * balance are unpaid. Fixed by the system.
+   */
+  monthlyAccrual: boolean;
   isPaid: boolean;
   /** Days a year. Null means UNTRACKED: there is no balance, and none is shown. */
   annualQuota: number | null;
@@ -83,6 +89,10 @@ export type LeaveType = {
  * and "used it all" are different statements, and the screen must not turn the first
  * into the second. `available` may be negative when an override was lowered below what
  * had already been approved.
+ *
+ * Earned Leave is the ledger, whatever the year: `entitled` is everything credited or
+ * adjusted, `used` the paid days approved, `available` the balance. Pending requests are
+ * not taken off it — days past the balance are approved as unpaid, not refused.
  */
 export type LeaveBalance = {
   leaveType: LeaveType;
@@ -101,14 +111,31 @@ export type LeaveRequest = {
   userId: number;
   employeeName: string;
   employeeCode: string;
-  leaveType: { id: number; name: string; code: string; kind: LeaveKind; isPaid: boolean; isCompOff: boolean };
+  leaveType: {
+    id: number;
+    name: string;
+    code: string;
+    kind: LeaveKind;
+    isPaid: boolean;
+    isCompOff: boolean;
+    monthlyAccrual: boolean;
+  };
   startDate: string;
   endDate: string;
   halfDay: HalfDay;
   /** Compensatory leave only: the weekly off or holiday worked to earn it. */
   compOffEarnedOn: string | null;
-  /** Working days the request costs, fixed when it was raised. */
+  /** Working days the request costs, fixed when it was raised (or when HR changed the dates). */
   days: number;
+  /**
+   * Earned Leave, once approved: days paid from the balance and days of loss of pay. The
+   * paid days come first; `unpaidFrom` is the first unpaid working day.
+   */
+  paidDays: number | null;
+  unpaidDays: number | null;
+  unpaidFrom: string | null;
+  /** What the employee asked for, when the approval changed the dates. */
+  requested: { startDate: string; endDate: string; halfDay: HalfDay; days: number } | null;
   reason: string;
   status: LeaveStatus;
   /** Who decided: the admin portal, or a team manager in the HR app. */
@@ -122,6 +149,57 @@ export type LeaveRequest = {
 };
 
 export type Holiday = { id: number; date: string; name: string; isOptional: boolean };
+
+export const LEDGER_ENTRY_KINDS = ['credit', 'debit', 'reversal', 'adjustment'] as const;
+export type LedgerEntryKind = (typeof LEDGER_ENTRY_KINDS)[number];
+
+export const LEDGER_ENTRY_LABELS: Record<LedgerEntryKind, string> = {
+  credit: 'Monthly credit',
+  debit: 'Leave taken',
+  reversal: 'Leave cancelled',
+  adjustment: 'Adjustment',
+};
+
+/** One line of an Earned Leave account. */
+export type LedgerEntry = {
+  id: number;
+  entryDate: string;
+  kind: LedgerEntryKind;
+  /** Signed: positive adds to the balance, negative takes from it. */
+  days: number;
+  balanceAfter: number;
+  /** Monthly credits: the month earned, `YYYY-MM`. */
+  period: string | null;
+  leaveRequestId: number | null;
+  note: string | null;
+  createdByName: string | null;
+  createdAt: string;
+};
+
+export type LedgerPage = HrPaginated<LedgerEntry> & { balance: number; leaveType: LeaveType };
+
+/** What approving would do — the server's answer for the dates and paid days asked. */
+export type ApprovalPreview = {
+  startDate: string;
+  endDate: string;
+  halfDay: HalfDay;
+  days: number;
+  excluded: Array<{ date: string; reason: 'holiday' | 'weekly_off' | 'not_employed'; name?: string }>;
+  /** Earned Leave only: the balance now and the split. Null for every other type. */
+  balance: number | null;
+  paidDays: number | null;
+  unpaidDays: number | null;
+  maxPaidDays: number | null;
+  problems: string[];
+};
+
+/** What the administrator may change when approving. */
+export type ApprovalChanges = {
+  startDate?: string | null;
+  endDate?: string | null;
+  /** Earned Leave only. */
+  paidDays?: number | null;
+};
 
 /**
  * The handful of directory fields the pickers need, out of the full row
@@ -215,11 +293,26 @@ export const leaveAdminApi = {
       (r) => r.request,
     ),
 
-  approve: (id: number, note?: string | null) =>
+  /**
+   * Approves — as asked, or with other dates, or (Earned Leave) with fewer days paid. Fields
+   * left out keep the request as asked; days not paid are loss of pay.
+   */
+  approve: (id: number, note?: string | null, changes: ApprovalChanges = {}) =>
     adminRequest<{ request: LeaveRequest }>(`${BASE}/leave-requests/${id}/approve`, {
       method: 'POST',
-      body: noteBody(note),
+      body: { ...noteBody(note), ...changes },
     }).then((r) => r.request),
+
+  /** What approving with these changes would do, and every reason it would be refused. */
+  approvalPreview: (id: number, changes: ApprovalChanges, signal?: AbortSignal) =>
+    adminRequest<ApprovalPreview>(
+      `${BASE}/leave-requests/${id}/approval-preview${hrQuery({
+        startDate: changes.startDate,
+        endDate: changes.endDate,
+        paidDays: changes.paidDays,
+      })}`,
+      { signal },
+    ),
 
   reject: (id: number, note?: string | null) =>
     adminRequest<{ request: LeaveRequest }>(`${BASE}/leave-requests/${id}/reject`, {
@@ -248,6 +341,18 @@ export const leaveAdminApi = {
       method: 'PUT',
       body,
     }).then((r) => r.balance),
+
+  /* ---- the Earned Leave ledger ---- */
+
+  /** One employee's Earned Leave account, newest first, with the balance after each line. */
+  ledger: (userId: number, page: number, pageSize: number, signal?: AbortSignal) =>
+    adminRequest<LedgerPage>(`${BASE}/leave-ledger${hrQuery({ userId, page, pageSize })}`, { signal }),
+
+  /** An opening balance or a correction: signed whole or half days, with a reason. */
+  adjustLedger: (body: { userId: number; days: number; entryDate?: string | null; note: string }) =>
+    adminRequest<{ balance: number }>(`${BASE}/leave-ledger/adjustments`, { method: 'POST', body }).then(
+      (r) => r.balance,
+    ),
 
   /* ---- leave types ---- */
 

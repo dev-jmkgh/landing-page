@@ -204,6 +204,12 @@ export const employeePatchSchema = z
     exitDate: clearableDate,
     employmentType: z.enum(HR_EMPLOYMENT_TYPES).optional(),
     employmentStatus: z.enum(HR_EMPLOYMENT_STATUSES).optional(),
+    /*
+     * Earned Leave's dates. Left out, they follow the status: confirming someone (probation
+     * → active) sets `confirmedOn` to today, and putting them on notice sets `noticeFrom`.
+     */
+    confirmedOn: clearableDate,
+    noticeFrom: clearableDate,
     dateOfBirth: clearableDate,
     address: clearableText(400, 'address'),
     emergencyContactName: clearableText(120, 'contact name'),

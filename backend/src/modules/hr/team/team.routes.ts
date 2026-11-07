@@ -31,6 +31,9 @@ import { teamScopeFor } from './teamScope';
  * A team manager's view of their direct reports — the HR app, Bearer-only through
  * `requireHrActor`, and `hr_manager` or above for every route.
  *
+ * A manager decides their team's work from home and field work, and attendance
+ * corrections. Leave they can see but not decide: that is HR's, on the admin portal.
+ *
  * The team is the manager's direct reports, or every other employee for an hr_admin —
  * see `teamScope.ts`. A manager never decides their own requests (403), and a request
  * from outside their team does not exist as far as they can tell (404).
@@ -93,9 +96,15 @@ hrTeamRouter.get(
   '/leave-requests',
   validateQuery(teamLeaveQuerySchema),
   asyncHandler(async (request, response) => {
-    const { status, page, pageSize } = response.locals.query as z.infer<typeof teamLeaveQuerySchema>;
+    const { status, scope, page, pageSize } = response.locals.query as z.infer<typeof teamLeaveQuerySchema>;
     const result = await listRequests(
-      { status, team: teamScopeFor(request.hrActor!), order: 'queue' },
+      {
+        status,
+        team: teamScopeFor(request.hrActor!),
+        teamDecidable: scope === 'decidable',
+        leaveOnly: scope === 'leave',
+        order: 'queue',
+      },
       { page, pageSize },
     );
     response.json({ success: true, ...result });
@@ -114,10 +123,9 @@ for (const decision of ['approve', 'reject'] as const) {
       const row = await findLeaveRequestRow(id);
       if (!row) throw notFound('Request not found.');
       await assertCanDecide(teamScopeFor(request.hrActor!), row.user_id);
-      // Compensatory leave is an HR decision: an HR administrator here, or the admin portal.
-      if (Number(row.type_is_comp_off) === 1 && request.hrActor!.role !== 'hr_admin') {
-        throw forbidden('Compensatory leave is decided by HR, not by the team manager.');
-      }
+      // Leave is decided by HR on the admin portal, which sees the balance and can change
+      // the dates or the paid days. Work from home and field work are the manager's.
+      if (row.type_kind === 'leave') throw forbidden('Leave requests are decided by HR.');
 
       const decided = await decideLeave(id, decision, reviewerFor(request), note);
 

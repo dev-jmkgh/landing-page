@@ -256,15 +256,16 @@ async function countTeamPendingRegularisations(scope: TeamScope): Promise<number
 /* -------------------------------------------------------------------------- */
 
 /**
- * What is waiting for this manager: pending leave and pending corrections from their
- * team. Exported for the dashboard's `team.pendingApprovals` (the sum of the two).
- * Meaningful only for an hr_manager / hr_admin; an employee has no team, and the
- * dashboard should not call this for one.
+ * What is waiting for this manager: pending requests they decide (work from home, field
+ * work — leave is HR's) and pending corrections from their team. Exported for the
+ * dashboard's `team.pendingApprovals` (the sum of the two). Meaningful only for an
+ * hr_manager / hr_admin; an employee has no team, and the dashboard should not call this
+ * for one.
  */
 export async function teamApprovalCounts(actor: HrActor): Promise<{ leave: number; regularisations: number }> {
   const scope = teamScopeFor(actor);
   const [leave, regularisations] = await Promise.all([
-    countPendingRequests({ team: scope }),
+    countPendingRequests({ team: scope, teamDecidable: true }),
     countTeamPendingRegularisations(scope),
   ]);
   return { leave, regularisations };

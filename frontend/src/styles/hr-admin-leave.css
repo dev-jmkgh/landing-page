@@ -620,9 +620,122 @@
   margin-bottom: 0;
 }
 
+/* ------------------------------------------------- Earned Leave ledger */
+
+.hrl-ledger {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-6);
+}
+
+.hrl-ledger__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.hrl-ledger__head > div:first-child {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.hrl-ledger__title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+
+.hrl-ledger__sub {
+  margin: 0.15rem 0 0;
+  font-size: var(--text-sm);
+}
+
+.hrl-ledger__balance {
+  display: grid;
+  justify-items: end;
+  line-height: 1.1;
+}
+
+.hrl-ledger__balance-value {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-900);
+}
+
+.hrl-ledger__balance-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-500);
+}
+
+.hrl-ledger__line {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.hrl-ledger__plus {
+  color: var(--success-600);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Add / take off, in the adjustment dialog. */
+.hrl-radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.hrl-radio-row > legend {
+  flex-basis: 100%;
+  padding: 0;
+}
+
+.hrl-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--text-sm);
+  color: var(--ink-700);
+}
+
+/* The approve step: what is approved, and how it is paid. */
+.hrl-approve {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.hrl-approve__split {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-700);
+}
+
+.hrl-approve__split strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.hrl-problems {
+  margin: var(--space-2) 0 0;
+  padding-left: 1.1rem;
+}
+
 /* ---------------------------------------------------------------- narrow */
 
 @media (max-width: 720px) {
+  .hrl-ledger__balance {
+    justify-items: start;
+  }
+
   .hrl-detail__head {
     grid-template-columns: minmax(0, 1fr) auto;
   }

@@ -19,6 +19,7 @@ interface LeaveTypeRow extends RowDataPacket {
   code: string;
   kind: LeaveKind;
   is_comp_off: number;
+  monthly_accrual: number;
   is_paid: number;
   annual_quota: string | null;
   allow_half_day: number;
@@ -33,8 +34,8 @@ interface LeaveTypeRow extends RowDataPacket {
  */
 export async function leaveTypesForYear(year: number): Promise<LeaveType[]> {
   const rows = await query<LeaveTypeRow>(
-    `SELECT t.id, t.name, t.code, t.kind, t.is_comp_off, t.is_paid, t.annual_quota, t.allow_half_day,
-            t.is_active, t.sort_order
+    `SELECT t.id, t.name, t.code, t.kind, t.is_comp_off, t.monthly_accrual, t.is_paid, t.annual_quota,
+            t.allow_half_day, t.is_active, t.sort_order
        FROM hr_leave_types t
       WHERE t.is_active = 1
          OR EXISTS (SELECT 1 FROM hr_leave_requests r
@@ -49,6 +50,7 @@ export async function leaveTypesForYear(year: number): Promise<LeaveType[]> {
     code: row.code,
     kind: row.kind,
     isCompOff: Number(row.is_comp_off) === 1,
+    monthlyAccrual: Number(row.monthly_accrual) === 1,
     isPaid: Number(row.is_paid) === 1,
     annualQuota: row.annual_quota === null ? null : Number(row.annual_quota),
     allowHalfDay: Number(row.allow_half_day) === 1,

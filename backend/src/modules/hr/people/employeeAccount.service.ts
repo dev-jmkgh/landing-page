@@ -138,6 +138,20 @@ export async function deleteEmployee(id: number, actorName: string | null): Prom
       [by, id],
     );
 
+    // The Earned Leave paid for approved leave not yet begun goes back first (migration
+    // 039), as an employee's own cancellation gives it back: the ledger stays a true record.
+    await run(
+      connection,
+      `INSERT INTO hr_leave_ledger
+         (user_id, leave_type_id, entry_date, entry_kind, days, leave_request_id, note, created_by_name)
+       SELECT l.user_id, l.leave_type_id, ?, 'reversal', -l.days, l.leave_request_id, ?, ?
+         FROM hr_leave_ledger l
+         JOIN hr_leave_requests r ON r.id = l.leave_request_id
+        WHERE r.user_id = ? AND r.status = 'approved' AND r.start_date > ? AND l.entry_kind = 'debit'
+       ON DUPLICATE KEY UPDATE id = hr_leave_ledger.id`,
+      [today, 'Cancelled because the employee was deleted', by, id, today],
+    );
+
     result.leaveCancelled = await run(
       connection,
       `UPDATE hr_leave_requests

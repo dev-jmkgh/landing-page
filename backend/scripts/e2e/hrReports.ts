@@ -106,18 +106,9 @@ export async function run(ctx: E2EContext): Promise<void> {
     d0.today?.assignment,
   );
   check('no missing punch', d0.today?.missingPunch === null, d0.today?.missingPunch);
-  const freshBalances: Json[] = Array.isArray(d0.leave?.balances) ? d0.leave.balances : [];
   check(
-    'only TRACKED leave appears as a balance — never an untracked type shown as 0',
-    Array.isArray(d0.leave?.balances) &&
-      freshBalances.length <= 4 &&
-      freshBalances.every(
-        (balance) =>
-          balance.tracked === true &&
-          typeof balance.entitled === 'number' &&
-          balance.leaveType?.kind === 'leave' &&
-          Math.abs(balance.available - (balance.entitled - balance.used - balance.pending)) < 0.001,
-      ),
+    'the employee is sent no leave balance (HR sees balances, the employee does not)',
+    Array.isArray(d0.leave?.balances) && (d0.leave.balances as Json[]).length === 0,
     d0.leave?.balances,
   );
   check('no pending leave', d0.leave?.pendingRequests === 0, d0.leave);
@@ -145,12 +136,17 @@ export async function run(ctx: E2EContext): Promise<void> {
 
   /* --- it moves with leave, requests, notifications and an approved payslip --- */
 
-  const leaveType = await row(
-    `SELECT id, name FROM hr_leave_types
-      WHERE kind = 'leave' AND is_active = 1 AND is_paid = 1
-      ORDER BY sort_order ASC, id ASC LIMIT 1`,
+  /*
+   * The section's own allocation-tracked leave type: Casual and Sick leave are switched off
+   * since Earned Leave (migration 039), and Earned Leave's balance is a ledger rather than
+   * an allocation. Switched off again after the leave report below.
+   */
+  const leaveType = { name: `Report leave ${tag}` };
+  const leaveTypeId = await insert(
+    `INSERT INTO hr_leave_types (name, code, kind, is_paid, annual_quota, allow_half_day, is_active, sort_order)
+     VALUES (?, ?, 'leave', 1, NULL, 1, 1, 905)`,
+    [leaveType.name, `R${tag}`.toUpperCase().slice(0, 16)],
   );
-  const leaveTypeId = Number(leaveType?.id ?? 0);
   await utcDb.query(
     'INSERT INTO hr_leave_allocations (user_id, leave_type_id, year, days, note) VALUES (?, ?, ?, 12, ?)',
     [fresh.id, leaveTypeId, year, 'e2e allocation'],
@@ -217,11 +213,12 @@ export async function run(ctx: E2EContext): Promise<void> {
       d1.leave?.nextApproved?.typeName === leaveType?.name,
     d1.leave?.nextApproved,
   );
-  const tracked = (Array.isArray(d1.leave?.balances) ? (d1.leave.balances as Json[]) : []).find(
+  check('the app is still sent no balance', Array.isArray(d1.leave?.balances) && d1.leave.balances.length === 0, d1.leave);
+  const tracked = items(await admin.get(`/admin/hr/leave-allocations?userId=${fresh.id}&year=${year}`)).find(
     (balance) => balance.leaveType?.id === leaveTypeId,
   );
   check(
-    'an allocation makes the type a tracked balance: entitled − used − pending',
+    'an allocation makes the type a tracked balance the admin sees: entitled − used − pending',
     tracked?.tracked === true &&
       tracked?.entitled === 12 &&
       tracked?.used === approvedDays &&
@@ -255,10 +252,16 @@ export async function run(ctx: E2EContext): Promise<void> {
     email: `rpt.member.${tag}@example.test`,
     managerId: manager.id,
   });
+  // Leave waits on HR, not the manager (migration 039); work from home waits on the manager.
   await insert(
     `INSERT INTO hr_leave_requests (user_id, leave_type_id, start_date, end_date, days, reason, status)
      VALUES (?, ?, ?, ?, 1.0, 'e2e team pending', 'pending')`,
     [member.id, leaveTypeId, today, today],
+  );
+  await insert(
+    `INSERT INTO hr_leave_requests (user_id, leave_type_id, start_date, end_date, days, reason, status)
+     SELECT ?, id, ?, ?, 1.0, 'e2e team pending wfh', 'pending' FROM hr_leave_types WHERE code = 'WFH'`,
+    [member.id, addDays(today, 1), addDays(today, 1)],
   );
   await insert(
     `INSERT INTO hr_regularisations (user_id, work_date, requested_check_in_at, reason, status)
@@ -267,7 +270,7 @@ export async function run(ctx: E2EContext): Promise<void> {
   );
   const managerDash = await dashboardOf(manager.client);
   check(
-    'a team manager sees what waits on them',
+    'a team manager sees what waits on them: work from home and corrections, not leave (HR decides it)',
     managerDash.team?.leave === 1 &&
       managerDash.team?.regularisations === 1 &&
       managerDash.team?.pendingApprovals === 2,
@@ -557,7 +560,7 @@ export async function run(ctx: E2EContext): Promise<void> {
   const leaveCells: Json[] = Array.isArray(leaveRow.types) ? leaveRow.types : [];
   const cell = leaveCells.find((entry) => entry.leaveTypeId === leaveTypeId);
   check(
-    'the leave report shows the tracked balance the app shows',
+    'the leave report shows the tracked balance the admin sees',
     leaveRep.status === 200 &&
       leaveRep.json?.total === 1 &&
       cell?.tracked === true &&
@@ -576,6 +579,7 @@ export async function run(ctx: E2EContext): Promise<void> {
       typeof leaveRow.untrackedUsage?.unpaid === 'number',
     { cells: leaveCells, untracked: leaveRow.untrackedUsage },
   );
+  await utcDb.query('UPDATE hr_leave_types SET is_active = 0 WHERE id = ?', [leaveTypeId]);
   const leaveDept = await admin.get(`/admin/hr/reports/leave?year=${year}&departmentId=${departmentId}&pageSize=1`);
   check(
     'the leave report pages over employees',

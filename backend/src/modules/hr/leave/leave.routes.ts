@@ -16,13 +16,7 @@ import {
   yearQuerySchema,
   type ApplyInput,
 } from './leave.schema';
-import {
-  applyForLeave,
-  balancesFor,
-  cancelLeave,
-  findLeaveRequest,
-  previewLeave,
-} from './leave.service';
+import { applyForLeave, cancelLeave, findLeaveRequest, previewLeave } from './leave.service';
 
 /**
  * Leave and holidays for the employee — the HR app, Bearer-only through `requireHrActor`.
@@ -57,16 +51,16 @@ hrLeaveRouter.get(
 );
 
 /**
- * Balances for every active leave type. An untracked type is listed with
- * `tracked: false` and null `entitled` / `available` — the app shows no number for it.
+ * Always an empty list. Leave balances are for HR to see, not the employee (the client's
+ * rule since Earned Leave, migration 039); the route stays so app builds that still call it
+ * show nothing rather than an error.
  */
 hrLeaveRouter.get(
   '/balances',
   validateQuery(yearQuerySchema),
-  asyncHandler(async (request, response) => {
+  asyncHandler(async (_request, response) => {
     const { year } = response.locals.query as z.infer<typeof yearQuerySchema>;
-    const resolved = yearOf(year);
-    response.json({ success: true, year: resolved, items: await balancesFor(request.hrActor!.id, resolved) });
+    response.json({ success: true, year: yearOf(year), items: [] });
   }),
 );
 

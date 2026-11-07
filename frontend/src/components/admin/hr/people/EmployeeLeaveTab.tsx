@@ -8,6 +8,7 @@ import { FormAlert } from '@/components/forms/Fields';
 import { ApiError } from '@/lib/api';
 import { todayIso } from '@/lib/telecalling';
 import { formatDays, peopleApi, type HrEmployee, type HrLeaveBalance } from '@/lib/hr';
+import { EarnedLeaveLedger } from '../leave/EarnedLeaveLedger';
 import { isAbort } from './shared';
 
 /**
@@ -19,6 +20,9 @@ import { isAbort } from './shared';
  * An UNTRACKED type has no balance at all, and the table says "Not tracked" rather than
  * printing 0: zero would claim they have used up an allowance that does not exist. Days
  * used are still shown, because those are real approved requests.
+ *
+ * Earned Leave's figures are its ledger, carried forward, whatever the year; the ledger
+ * itself is listed under the table, where an administrator can also adjust it.
  */
 export function EmployeeLeaveTab({
   employee,
@@ -113,7 +117,9 @@ export function EmployeeLeaveTab({
                     <CellStack
                       primary={row.leaveType.name}
                       secondary={
-                        row.allocation
+                        row.leaveType.monthlyAccrual
+                          ? '1 day a month, carried forward · all years'
+                          : row.allocation
                           ? `Set for ${year}${row.allocation.note ? ` — ${row.allocation.note}` : ''}`
                           : row.tracked
                             ? 'From the yearly quota'
@@ -177,10 +183,15 @@ export function EmployeeLeaveTab({
           )}
           <p className="tc-muted hrp-caption">
             Days, for requests starting in {year}. Waiting counts requests not yet decided; they
-            are held against what is available.
+            are held against what is available — except Earned Leave, whose days past the
+            balance are approved as unpaid.
           </p>
         </LoadingOverlay>
       )}
+
+      {items?.some((row) => row.leaveType.monthlyAccrual) ? (
+        <EarnedLeaveLedger employee={employee} onChanged={() => void load()} onUnauthorized={onUnauthorized} />
+      ) : null}
     </div>
   );
 }

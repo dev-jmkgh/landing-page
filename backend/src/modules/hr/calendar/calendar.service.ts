@@ -262,6 +262,8 @@ interface LeaveRow extends RowDataPacket {
   type_code: string;
   kind: LeaveKind;
   is_paid: number;
+  /** Earned Leave approved past the balance: the first unpaid day (migration 039). */
+  unpaid_from: string | null;
 }
 
 async function loadLeave(
@@ -275,7 +277,8 @@ async function loadLeave(
             DATE_FORMAT(r.start_date, '%Y-%m-%d') AS start_date,
             DATE_FORMAT(r.end_date, '%Y-%m-%d')   AS end_date,
             r.half_day, r.status,
-            t.name AS type_name, t.code AS type_code, t.kind, t.is_paid
+            t.name AS type_name, t.code AS type_code, t.kind, t.is_paid,
+            DATE_FORMAT(r.unpaid_from, '%Y-%m-%d') AS unpaid_from
        FROM hr_leave_requests r
        JOIN hr_leave_types t ON t.id = r.leave_type_id
       WHERE r.user_id IN (${idList(userIds)})
@@ -313,14 +316,18 @@ async function loadAttendance(userIds: number[], from: string, to: string): Prom
 
 const ATTENDED: ReadonlySet<AttendanceStatus> = new Set(['present', 'late', 'half_day']);
 
-function toLeave(row: LeaveRow): CalendarLeave {
+/**
+ * The request as it applies to `date`. Paid per the type — except Earned Leave approved past
+ * the balance, whose days from `unpaid_from` on are loss of pay (the paid days come first).
+ */
+function toLeave(row: LeaveRow, date: string): CalendarLeave {
   return {
     requestId: row.id,
     leaveTypeId: row.leave_type_id,
     typeName: row.type_name,
     typeCode: row.type_code,
     kind: row.kind,
-    isPaid: Number(row.is_paid) === 1,
+    isPaid: Number(row.is_paid) === 1 && !(row.unpaid_from !== null && date >= row.unpaid_from),
     halfDay: row.half_day,
     status: row.status,
   };
@@ -431,8 +438,8 @@ export async function calendarForUsers(
         employed: employedOn(context, date),
         weeklyOff: context.weeklyOff.includes(weekday),
         holiday: holiday ? { id: holiday.id, name: holiday.name, isOptional: holiday.isOptional } : null,
-        leave: approved ? toLeave(approved) : null,
-        pendingLeave: pending ? toLeave(pending) : null,
+        leave: approved ? toLeave(approved, date) : null,
+        pendingLeave: pending ? toLeave(pending, date) : null,
         attendance: record
           ? {
               status: record.status,
@@ -490,24 +497,39 @@ export async function countLeaveDays(
   end: string,
   halfDay: HalfDay = 'none',
 ): Promise<LeaveDayCount> {
+  const { workingDates, excluded } = await leaveWorkingDates(userId, start, end);
+  let days = workingDates.length;
+  if (halfDay !== 'none' && start === end && days === 1) days = 0.5;
+  return { days, excluded };
+}
+
+/**
+ * The dates from `start` to `end` that a leave request would cost, in order, and the ones
+ * it would not with why. `countLeaveDays` counts the first list; an Earned Leave approval
+ * reads it to find the first unpaid day.
+ */
+export async function leaveWorkingDates(
+  userId: number,
+  start: string,
+  end: string,
+): Promise<{ workingDates: string[]; excluded: LeaveDayCount['excluded'] }> {
   const [contexts, holidays] = await Promise.all([loadContexts([userId]), holidaysBetween(start, end)]);
   const context = contexts.get(userId);
-  if (!context) return { days: 0, excluded: [] };
+  if (!context) return { workingDates: [], excluded: [] };
 
   const holidayByDate = new Map(holidays.map((holiday) => [holiday.date, holiday]));
   const excluded: LeaveDayCount['excluded'] = [];
-  let days = 0;
+  const workingDates: string[] = [];
 
   for (const date of eachDate(start, end)) {
     const holiday = holidayByDate.get(date);
     if (!employedOn(context, date)) excluded.push({ date, reason: 'not_employed' });
     else if (holiday && !holiday.isOptional) excluded.push({ date, reason: 'holiday', name: holiday.name });
     else if (context.weeklyOff.includes(weekdayOf(date))) excluded.push({ date, reason: 'weekly_off' });
-    else days += 1;
+    else workingDates.push(date);
   }
 
-  if (halfDay !== 'none' && start === end && days === 1) days = 0.5;
-  return { days, excluded };
+  return { workingDates, excluded };
 }
 
 /* -------------------------------------------------------------------------- */

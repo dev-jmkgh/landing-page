@@ -25,6 +25,7 @@ const SECTIONS = [
   { id: 'signup', title: 'Joining: sign-up and approval' },
   { id: 'employee', title: 'Employees: using the HR app' },
   { id: 'manager', title: 'Team managers and HR admins in the app' },
+  { id: 'earned-leave', title: 'Earned Leave: credit and approval' },
   { id: 'portal', title: 'The admin portal (HR)' },
   { id: 'access', title: 'Giving someone admin portal access' },
   { id: 'setup', title: 'First-time setup' },
@@ -82,8 +83,9 @@ export default function KnowledgeBasePage() {
                   <td><strong>Team manager</strong> (app role “HR manager”)</td>
                   <td>HR mobile app</td>
                   <td>
-                    Everything an employee can, plus approve their <em>direct reports’</em> leave
-                    and attendance corrections, and see who in the team is in today.
+                    Everything an employee can, plus approve their <em>direct reports’</em> work
+                    from home, field work and attendance corrections, see their leave requests,
+                    and see who in the team is in today.
                   </td>
                 </tr>
                 <tr>
@@ -159,9 +161,8 @@ export default function KnowledgeBasePage() {
 
           <h3>Home</h3>
           <p>
-            Today’s check-in and hours worked, a prompt if a check-out was missed, leave
-            balances, pending requests, notifications, the latest payslip, upcoming holidays and
-            quick links.
+            Today’s check-in and hours worked, a prompt if a check-out was missed, pending
+            requests, notifications, the latest payslip, upcoming holidays and quick links.
           </p>
 
           <h3>Attendance</h3>
@@ -193,13 +194,14 @@ export default function KnowledgeBasePage() {
           <h3>Leave</h3>
           <ul>
             <li>
-              Balances per leave type. A type HR has not set a quota for shows “No fixed
-              balance” rather than a number.
+              <strong>Earned Leave</strong> is the one leave with a balance. The app does not
+              show the balance — HR sees it in the portal (see{' '}
+              <a href="#earned-leave">Earned Leave</a>).
             </li>
             <li>
-              Apply for leave, work from home or field work, for a range of dates or a half day.
-              Before sending, the app shows how many working days it costs (weekly offs and
-              holidays are free) and what will be left.
+              Apply for leave, work from home or field work, for a range of dates. Before
+              sending, the app shows how many working days it costs (weekly offs and holidays are
+              free).
             </li>
             <li>Track requests, cancel pending ones (or approved ones not yet started), and see the holiday calendar.</li>
             <li>
@@ -207,7 +209,7 @@ export default function KnowledgeBasePage() {
               (at least the shift’s full-day hours) earns one day off. The employee picks the day
               they worked and the day they want off, in one request; it must be taken within 30
               days of the day worked (HR can change this). The app lists only the days that
-              qualify, and an HR administrator approves it.
+              qualify, and HR approves it in the portal.
             </li>
           </ul>
 
@@ -247,9 +249,14 @@ export default function KnowledgeBasePage() {
           </p>
           <ul>
             <li>
-              <strong>Approvals</strong> — the team’s pending leave and attendance corrections,
-              with Approve or Decline (declining asks for a reason). The employee is notified and
-              the decision is recorded in the audit log.
+              <strong>Approvals</strong> — the team’s pending work-from-home, field-work and
+              attendance correction requests, with Approve or Decline (declining asks for a
+              reason). The employee is notified and the decision is recorded in the audit log.
+            </li>
+            <li>
+              <strong>Leave</strong> — the team’s leave requests are listed so the manager can
+              plan around them, but only HR decides leave, in the portal. The manager is notified
+              when someone in the team applies.
             </li>
             <li>
               <strong>Today</strong> — who in the team is in, on leave, working from home, on
@@ -262,10 +269,65 @@ export default function KnowledgeBasePage() {
             own request. A role change takes effect the next time the person’s app refreshes its
             sign-in (within a few minutes, or on next sign-in).
           </p>
+        </section>
+
+        {/* ----------------------------------------------------- earned leave */}
+        <section id="earned-leave">
+          <h2>Earned Leave: credit and approval</h2>
           <p>
-            Compensatory leave is the exception: it goes to HR admins (and the portal’s Leave
-            screen), never to a team manager, because it depends on the attendance record.
+            Earned Leave is the only leave with a balance. Casual, sick and unpaid leave are
+            switched off; work from home, field work and compensatory leave carry on as before.
           </p>
+          <h3>How it is credited</h3>
+          <ul>
+            <li>
+              On the 1st of each month, 1 day is credited for the month just ended — to each
+              employee who worked that whole month with <strong>no loss of pay</strong>: no
+              absence, no half day short, and no unpaid leave.
+            </li>
+            <li>
+              Nothing during <strong>probation</strong>. Credit starts with the first full month
+              after the confirmation date (HR → Employees → Edit record → Confirmed on; setting the
+              status from Probation to Active records today if no date is given).
+            </li>
+            <li>
+              Nothing from the month the <strong>notice period</strong> starts in (Notice period
+              from; recorded as today when the status is set to Notice period).
+            </li>
+            <li>
+              Nothing for a month joined or left part-way. The balance carries forward from year
+              to year.
+            </li>
+          </ul>
+          <h3>Who sees it</h3>
+          <p>
+            Only HR. Employees see no balance in the app. In the portal, Leave → Balances and each
+            employee’s Leave tab show the balance and its <strong>ledger</strong> — every
+            monthly credit, leave taken, leave cancelled and adjustment, with the balance after
+            each. <strong>Adjust balance</strong> adds or takes off days with a reason, e.g. an
+            opening balance carried over from before; it is recorded in the audit log.
+          </p>
+          <h3>Approving</h3>
+          <ul>
+            <li>
+              Only HR decides leave, in the portal (Leave → Requests). An application is never
+              refused for want of balance.
+            </li>
+            <li>
+              On approval HR can <strong>change the dates</strong> (approve fewer days, or other
+              days) and choose <strong>how many days are paid</strong>. By default as many days as
+              the balance covers are paid; the rest are <strong>loss of pay</strong>. The paid
+              days are the first ones, and the dialog shows the split before approving.
+            </li>
+            <li>
+              The employee is told the dates approved and how many days are unpaid. Payroll counts
+              the unpaid days as loss of pay, and they cost that month’s Earned Leave credit.
+            </li>
+            <li>
+              Cancelling approved Earned Leave before it starts gives the paid days back to the
+              balance.
+            </li>
+          </ul>
         </section>
 
         {/* ----------------------------------------------------------- portal */}
@@ -292,7 +354,8 @@ export default function KnowledgeBasePage() {
                   <td><strong>Employees</strong></td>
                   <td>
                     Approve or reject sign-ups; add employees; edit records (department,
-                    designation, manager, joining date, access role, employment status); set the
+                    designation, manager, joining date, access role, employment status,
+                    confirmation and notice dates); set the
                     attendance rule; switch accounts off; set a new password for someone who
                     forgot theirs; delete an employee. Each record has attendance, calendar and
                     leave-balance tabs.
@@ -313,8 +376,9 @@ export default function KnowledgeBasePage() {
                 <tr>
                   <td><strong>Leave</strong></td>
                   <td>
-                    Approve or reject leave, compensatory leave included; set an employee’s
-                    balance for a year; leave types and annual quotas; holidays.
+                    Approve leave — as asked, for other dates, or with fewer days paid — or reject
+                    it; each employee’s Earned Leave balance and ledger, with adjustments; leave
+                    types; holidays.
                   </td>
                 </tr>
                 <tr>
@@ -409,8 +473,9 @@ export default function KnowledgeBasePage() {
               (department, designation, manager, joining date) and set the attendance rule.
             </li>
             <li>
-              <strong>Leave:</strong> set annual quotas on the leave types — they start with none
-              — and add the year’s holidays.
+              <strong>Leave:</strong> Earned Leave needs no quota — it is credited monthly. Enter
+              anyone’s opening balance with Leave → Balances → Adjust balance, record confirmation
+              dates on employees still shown as on probation, and add the year’s holidays.
             </li>
             <li>
               <strong>Payroll:</strong> choose the pay cycle (calendar month, or e.g. 26th to
@@ -483,6 +548,10 @@ export default function KnowledgeBasePage() {
               (production servers), in addition to any reminders an employee turned on in the
               app.
             </li>
+            <li>
+              On the 1st of each month, Earned Leave is credited for the month before (see{' '}
+              <a href="#earned-leave">Earned Leave</a>).
+            </li>
             <li>Every administrative change and every approval is written to the audit log.</li>
           </ul>
         </section>
@@ -505,10 +574,12 @@ export default function KnowledgeBasePage() {
               approve a work-from-home or field-work request.
             </dd>
 
-            <dt>A leave type shows no balance.</dt>
+            <dt>Somebody did not get their Earned Leave this month.</dt>
             <dd>
-              No annual quota is set for it. Set one under Leave → Leave types, or a balance for
-              one person under Leave → Balances.
+              Their month had loss of pay (an absence, a half day short or unpaid leave), or they
+              were on probation, confirmed part-way through it, on notice, or not employed the
+              whole month. Their ledger shows every credit; add a day with Adjust balance if one
+              is owed.
             </dd>
 
             <dt>An employee forgot their HR app password.</dt>

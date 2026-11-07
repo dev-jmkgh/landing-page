@@ -412,6 +412,20 @@ export function EmployeeDetail({
                 </Fact>
                 <Fact label="Type">{HR_EMPLOYMENT_TYPE_LABELS[employee.employmentType]}</Fact>
                 <Fact label="Status">{HR_EMPLOYMENT_STATUS_LABELS[employee.employmentStatus]}</Fact>
+                <Fact label="Confirmed on">
+                  {employee.confirmedOn ? (
+                    formatDate(employee.confirmedOn)
+                  ) : (
+                    <span className="tc-muted">
+                      {employee.employmentStatus === 'probation' ? 'On probation' : 'Not recorded'}
+                    </span>
+                  )}
+                </Fact>
+                {employee.noticeFrom || employee.employmentStatus === 'notice_period' ? (
+                  <Fact label="Notice from">
+                    {employee.noticeFrom ? formatDate(employee.noticeFrom) : <span className="tc-muted">Not recorded</span>}
+                  </Fact>
+                ) : null}
               </Facts>
 
               <Facts title="Attendance rule">

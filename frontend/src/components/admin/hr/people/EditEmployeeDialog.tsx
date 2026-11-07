@@ -50,6 +50,8 @@ type Form = {
   exitDate: string;
   employmentType: HrEmploymentType;
   employmentStatus: HrEmploymentStatus;
+  confirmedOn: string;
+  noticeFrom: string;
   dateOfBirth: string;
   address: string;
   emergencyContactName: string;
@@ -68,6 +70,8 @@ export const EMPLOYEE_FIELD_LABELS: Record<string, string> = {
   exitDate: 'exit date',
   employmentType: 'employment type',
   employmentStatus: 'employment status',
+  confirmedOn: 'confirmation date',
+  noticeFrom: 'notice start',
   dateOfBirth: 'date of birth',
   address: 'address',
   emergencyContactName: 'emergency contact',
@@ -91,6 +95,8 @@ function fromEmployee(employee: HrEmployee): Form {
     exitDate: employee.exitDate ?? '',
     employmentType: employee.employmentType,
     employmentStatus: employee.employmentStatus,
+    confirmedOn: employee.confirmedOn ?? '',
+    noticeFrom: employee.noticeFrom ?? '',
     dateOfBirth: employee.dateOfBirth ?? '',
     address: employee.address ?? '',
     emergencyContactName: employee.emergencyContactName ?? '',
@@ -139,6 +145,12 @@ function diff(employee: HrEmployee, form: Form): EmployeePatch {
   if (form.employmentStatus !== employee.employmentStatus) {
     patch.employmentStatus = form.employmentStatus;
   }
+
+  const confirmedOn = form.confirmedOn || null;
+  if (confirmedOn !== employee.confirmedOn) patch.confirmedOn = confirmedOn;
+
+  const noticeFrom = form.noticeFrom || null;
+  if (noticeFrom !== employee.noticeFrom) patch.noticeFrom = noticeFrom;
 
   const dateOfBirth = form.dateOfBirth || null;
   if (dateOfBirth !== employee.dateOfBirth) patch.dateOfBirth = dateOfBirth;
@@ -195,6 +207,12 @@ export function EditEmployeeDialog({
     }
     if (form.joiningDate && form.exitDate && form.exitDate < form.joiningDate) {
       local.exitDate = 'The exit date cannot be before the joining date.';
+    }
+    if (form.joiningDate && form.confirmedOn && form.confirmedOn < form.joiningDate) {
+      local.confirmedOn = 'The confirmation date cannot be before the joining date.';
+    }
+    if (form.joiningDate && form.noticeFrom && form.noticeFrom < form.joiningDate) {
+      local.noticeFrom = 'The notice period cannot start before the joining date.';
     }
     if (form.dateOfBirth && form.dateOfBirth >= todayIso()) {
       local.dateOfBirth = 'Enter a date in the past.';
@@ -312,7 +330,7 @@ export function EditEmployeeDialog({
                 excludeId={employee.id}
                 onChange={(next) => set('manager', next)}
                 error={errors.managerId}
-                hint="Their manager approves their leave and attendance corrections in the HR app."
+                hint="Their manager decides their work from home, field work and attendance corrections in the HR app. Leave is decided by HR here."
                 onUnauthorized={onUnauthorized}
               />
             </div>
@@ -360,6 +378,32 @@ export function EditEmployeeDialog({
                       : undefined
                 }
                 onChange={(value) => set('employmentStatus', value)}
+              />
+              <DateField
+                label="Confirmed on"
+                value={form.confirmedOn}
+                min={form.joiningDate || undefined}
+                error={errors.confirmedOn}
+                hint={
+                  employee.employmentStatus === 'probation' && form.employmentStatus === 'active' && !form.confirmedOn
+                    ? 'Left blank, today is recorded when you save.'
+                    : 'When probation ended. Earned Leave is credited from the first full month after it.'
+                }
+                onChange={(value) => set('confirmedOn', value)}
+              />
+              <DateField
+                label="Notice period from"
+                value={form.noticeFrom}
+                min={form.joiningDate || undefined}
+                error={errors.noticeFrom}
+                hint={
+                  form.employmentStatus === 'notice_period' &&
+                  employee.employmentStatus !== 'notice_period' &&
+                  !form.noticeFrom
+                    ? 'Left blank, today is recorded when you save.'
+                    : 'No Earned Leave is credited from the month this falls in.'
+                }
+                onChange={(value) => set('noticeFrom', value)}
               />
             </div>
           </section>

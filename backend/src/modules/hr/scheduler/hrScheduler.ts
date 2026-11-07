@@ -3,6 +3,7 @@ import { describeError, logger } from '../../../utils/logger';
 import { closeStaleSessions } from '../attendance/attendance.service';
 import { judgeEndedDays } from '../attendance/dayJudge';
 import { addDays, calendarForUsers, companyToday } from '../calendar/calendar.service';
+import { creditLastMonthOnce } from '../leave/earnedLeave.service';
 import { notifyHr } from '../notifications/hrNotifications.repository';
 import { companyInstant, shiftEndInstant } from '../reports/companyClock';
 
@@ -28,6 +29,8 @@ import { companyInstant, shiftEndInstant } from '../reports/companyClock';
  *      last two hours, and nothing recorded yet.
  *   3. Check-out reminders — a session still open more than 30 minutes after the day's
  *      shift end.
+ *   4. Once a month, on the first tick of the 1st: last month's Earned Leave credit
+ *      (`earnedLeave.service.ts`), recorded in `hr_leave_credit_runs` so it runs once.
  *
  * Shift times are company wall clock; they are turned into instants by the fixed
  * offset in `companyClock.ts`, never by the server process's own zone.
@@ -62,6 +65,8 @@ export type HrTickResult = {
   checkOutReminders: number;
   /** Days given their verdict by the nightly pass; 0 on every tick but the night's first. */
   judgedDays: number;
+  /** Earned Leave days credited for last month; 0 on every tick but the month's first. */
+  earnedLeaveCredits: number;
   /** One entry per job that failed. The other jobs still ran. */
   failures: string[];
 };
@@ -280,15 +285,20 @@ export async function runHrSchedulerTick(now: Date = new Date()): Promise<HrTick
     checkInReminders: 0,
     checkOutReminders: 0,
     judgedDays: 0,
+    earnedLeaveCredits: 0,
     failures: [],
   };
 
   /*
-   * The nightly verdict first: the reminders read the calendar, and the days should carry
-   * their verdicts before anything reads them.
+   * The nightly verdict first: the reminders and the monthly Earned Leave credit read the
+   * calendar, and the days should carry their verdicts before anything reads them.
    */
   const jobs: Array<[string, () => Promise<void>]> = [
     ['nightly_verdict', async () => void (result.judgedDays = await judgeLastNight(now))],
+    [
+      'earned_leave_credits',
+      async () => void (result.earnedLeaveCredits = (await creditLastMonthOnce(now))?.credited ?? 0),
+    ],
     ['sweep', async () => void (result.closedSessions = await sweepStaleSessions())],
     ['check_in_reminders', async () => void (result.checkInReminders = await checkInReminders(now))],
     ['check_out_reminders', async () => void (result.checkOutReminders = await checkOutReminders(now))],
@@ -302,12 +312,20 @@ export async function runHrSchedulerTick(now: Date = new Date()): Promise<HrTick
     }
   }
 
-  if (result.closedSessions + result.checkInReminders + result.checkOutReminders + result.judgedDays > 0) {
+  if (
+    result.closedSessions +
+      result.checkInReminders +
+      result.checkOutReminders +
+      result.judgedDays +
+      result.earnedLeaveCredits >
+    0
+  ) {
     logger.info('HR scheduler tick', {
       closedSessions: result.closedSessions,
       checkInReminders: result.checkInReminders,
       checkOutReminders: result.checkOutReminders,
       judgedDays: result.judgedDays,
+      earnedLeaveCredits: result.earnedLeaveCredits,
     });
   }
   return result;

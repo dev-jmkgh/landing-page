@@ -67,8 +67,8 @@ export function LeaveTypesTab({ onUnauthorized }: { onUnauthorized: () => void }
     <>
       <div className="admin-toolbar">
         <p className="hrl-toolbar-text">
-          What employees can apply for in the HR app. Work from home and field work are
-          arrangements, not time off, and never carry a balance.
+          What employees can apply for in the HR app. Earned Leave is credited 1 day a month;
+          work from home and field work are arrangements, not time off, and never carry a balance.
         </p>
         <div className="admin-filters">
           <button type="button" className="btn btn--outline" onClick={() => void load()}>
@@ -149,7 +149,9 @@ export function LeaveTypesTab({ onUnauthorized }: { onUnauthorized: () => void }
                   width: '10rem',
                   nowrap: true,
                   render: (row) =>
-                    row.isCompOff ? (
+                    row.monthlyAccrual ? (
+                      <span className="tc-muted">1 day a month, carried forward</span>
+                    ) : row.isCompOff ? (
                       <span className="tc-muted">Earned by working days off</span>
                     ) : row.annualQuota !== null ? (
                       formatDays(row.annualQuota)

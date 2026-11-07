@@ -311,6 +311,8 @@ export const EMPLOYEE_COLUMNS = {
   exitDate: 'exit_date',
   employmentType: 'employment_type',
   employmentStatus: 'employment_status',
+  confirmedOn: 'confirmed_on',
+  noticeFrom: 'notice_from',
   dateOfBirth: 'date_of_birth',
   address: 'address',
   emergencyContactName: 'emergency_contact_name',

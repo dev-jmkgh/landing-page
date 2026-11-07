@@ -121,6 +121,13 @@ export type HrEmployee = {
   exitDate: string | null;
   employmentType: HrEmploymentType;
   employmentStatus: HrEmploymentStatus;
+  /**
+   * The day probation ended. Earned Leave is credited only for months that began on or
+   * after it; null on a confirmed employee counts as confirmed.
+   */
+  confirmedOn: string | null;
+  /** The first day of the notice period: no Earned Leave from that month on. */
+  noticeFrom: string | null;
   dateOfBirth: string | null;
   address: string | null;
   emergencyContactName: string | null;
@@ -721,6 +728,9 @@ export type HrLeaveBalance = {
     name: string;
     code: string;
     kind: LeaveKind;
+    isCompOff: boolean;
+    /** Earned Leave: credited monthly, kept in a ledger, carried forward — not the year's. */
+    monthlyAccrual: boolean;
     isPaid: boolean;
     annualQuota: number | null;
     allowHalfDay: boolean;
@@ -780,6 +790,8 @@ export type EmployeePatch = Partial<{
   exitDate: string | null;
   employmentType: HrEmploymentType;
   employmentStatus: HrEmploymentStatus;
+  confirmedOn: string | null;
+  noticeFrom: string | null;
   dateOfBirth: string | null;
   address: string | null;
   emergencyContactName: string | null;

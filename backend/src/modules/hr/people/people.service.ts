@@ -158,6 +158,36 @@ export async function createEmployee(
 
 export type FieldChange = { field: EmployeeField; before: unknown; after: unknown };
 
+/**
+ * The Earned Leave dates a status change implies, when the edit does not give them.
+ *
+ *   probation → active        confirmed today (unless already recorded)
+ *   → notice_period           notice from today (unless already recorded)
+ *   notice_period → active    notice withdrawn: the date is cleared
+ *
+ * A date the administrator typed always wins over these.
+ */
+function employmentDatesFor(
+  current: HrEmployeeProfile,
+  input: EmployeePatchInput,
+): Pick<EmployeePatchInput, 'confirmedOn' | 'noticeFrom'> {
+  const next = input.employmentStatus;
+  if (next === undefined || next === current.employmentStatus) return {};
+  const implied: Pick<EmployeePatchInput, 'confirmedOn' | 'noticeFrom'> = {};
+  const today = companyToday();
+
+  if (current.employmentStatus === 'probation' && next === 'active' && input.confirmedOn === undefined && !current.confirmedOn) {
+    implied.confirmedOn = today;
+  }
+  if (next === 'notice_period' && input.noticeFrom === undefined && !current.noticeFrom) {
+    implied.noticeFrom = today;
+  }
+  if (current.employmentStatus === 'notice_period' && next === 'active' && input.noticeFrom === undefined) {
+    implied.noticeFrom = null;
+  }
+  return implied;
+}
+
 /** The profile value an API field corresponds to, for the before/after comparison. */
 function currentValue(profile: HrEmployeeProfile, field: EmployeeField): string | number | null {
   return profile[field] ?? null;
@@ -198,9 +228,20 @@ export async function updateEmployee(id: number, input: EmployeePatchInput): Pro
     throw fieldError('exitDate', 'The exit date cannot be before the joining date.');
   }
 
+  const edit: EmployeePatchInput = { ...input, ...employmentDatesFor(current, input) };
+
+  const confirmed = edit.confirmedOn !== undefined ? edit.confirmedOn : current.confirmedOn;
+  const notice = edit.noticeFrom !== undefined ? edit.noticeFrom : current.noticeFrom;
+  if (joining && confirmed && confirmed < joining) {
+    throw fieldError('confirmedOn', 'The confirmation date cannot be before the joining date.');
+  }
+  if (joining && notice && notice < joining) {
+    throw fieldError('noticeFrom', 'The notice period cannot start before the joining date.');
+  }
+
   const changes: FieldChange[] = [];
   const writes: Partial<Record<EmployeeField, string | number | null>> = {};
-  for (const [key, value] of Object.entries(input) as Array<[EmployeeField, unknown]>) {
+  for (const [key, value] of Object.entries(edit) as Array<[EmployeeField, unknown]>) {
     if (value === undefined) continue;
     const before = currentValue(current, key);
     const after = value as string | number | null;

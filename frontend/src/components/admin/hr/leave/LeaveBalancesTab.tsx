@@ -15,6 +15,7 @@ import {
 } from '@/lib/hrLeave';
 import { EmptyPanel, Tag, TableSkeleton } from '../../telecalling/shared';
 import { AllocationDialog } from './AllocationDialog';
+import { EarnedLeaveLedger } from './EarnedLeaveLedger';
 import { EmployeePicker } from './EmployeePicker';
 import { YearSwitcher, isAbort, readFailure } from './shared';
 
@@ -28,6 +29,10 @@ import { YearSwitcher, isAbort, readFailure } from './shared';
  *
  * Only active leave-kind types appear: work from home and field work are arrangements,
  * never counted against a balance.
+ *
+ * Earned Leave is not a year's allocation but a ledger, carried forward: its row shows the
+ * ledger's totals whatever year is chosen, and the ledger itself — with "Adjust balance" for
+ * an opening balance or a correction — is listed under the table.
  */
 
 export function LeaveBalancesTab({ onUnauthorized }: { onUnauthorized: () => void }) {
@@ -162,7 +167,9 @@ export function LeaveBalancesTab({ onUnauthorized }: { onUnauthorized: () => voi
                     <CellStack
                       primary={row.leaveType.name}
                       secondary={
-                        row.leaveType.isCompOff
+                        row.leaveType.monthlyAccrual
+                          ? '1 day a month, carried forward · all years'
+                          : row.leaveType.isCompOff
                           ? 'Earned by working weekly offs and holidays'
                           : row.allocation
                             ? `Allocation${row.allocation.note ? `: ${row.allocation.note}` : ''}`
@@ -232,8 +239,9 @@ export function LeaveBalancesTab({ onUnauthorized }: { onUnauthorized: () => voi
                   width: '9rem',
                   nowrap: true,
                   render: (row) =>
-                    // Compensatory leave is earned from attendance; there are no days to set.
-                    row.leaveType.isCompOff ? null : (
+                    // Compensatory leave is earned from attendance, and Earned Leave is
+                    // credited monthly (adjusted in the ledger below); neither has days to set.
+                    row.leaveType.isCompOff || row.leaveType.monthlyAccrual ? null : (
                       <CellActions>
                         <button
                           type="button"
@@ -258,9 +266,20 @@ export function LeaveBalancesTab({ onUnauthorized }: { onUnauthorized: () => voi
       {employee && current && items && items.length > 0 ? (
         <p className="hrl-filter-hint">
           Used counts approved requests that start in {year}; pending requests count against what
-          is available. “Not tracked” means the type has no quota and no allocation for this
-          person, so there is no balance — not a balance of zero.
+          is available. Earned Leave is the exception: its figures are the whole ledger, and days
+          approved past its balance are unpaid rather than refused. “Not tracked” means the type
+          has no quota and no allocation for this person, so there is no balance — not a balance
+          of zero.
         </p>
+      ) : null}
+
+      {employee && current && items?.some((row) => row.leaveType.monthlyAccrual) ? (
+        <EarnedLeaveLedger
+          key={employee.id}
+          employee={employee}
+          onChanged={() => void load()}
+          onUnauthorized={onUnauthorized}
+        />
       ) : null}
 
       {editing && employee ? (

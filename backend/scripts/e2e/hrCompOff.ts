@@ -159,21 +159,23 @@ export async function run(ctx: E2EContext): Promise<void> {
       earned,
     );
 
+    // Balances are the admin portal's (migration 039); the app is sent none.
     const balanceOf = async () =>
-      items(await worker.client.get('/hr/leave/balances')).find((balance) => balance.leaveType?.id === compOffId);
+      items(
+        await admin.get(`/admin/hr/leave-allocations?userId=${worker.id}&year=${Number(today.slice(0, 4))}`),
+      ).find((balance) => balance.leaveType?.id === compOffId);
     const fresh = await balanceOf();
     check(
-      'the balance is the days earned and not used',
+      'the admin sees the balance: the days earned and not used',
       fresh?.tracked === true && fresh?.available === 2 && fresh?.entitled === 2 && fresh?.used === 0 && fresh?.pending === 0,
       fresh,
     );
+    const workerBalances = await worker.client.get('/hr/leave/balances');
     const workerDash = await worker.client.get('/hr/dashboard');
-    const bossDash = await boss.client.get('/hr/dashboard');
     check(
-      'the dashboard shows it to somebody who has earned some, and not to somebody who has not',
-      ((workerDash.json.leave?.balances as Json[] | undefined) ?? []).some((b) => b.leaveType?.id === compOffId) &&
-        !((bossDash.json.leave?.balances as Json[] | undefined) ?? []).some((b) => b.leaveType?.id === compOffId),
-      { worker: workerDash.json.leave, boss: bossDash.json.leave },
+      'the employee is shown no balance, in the leave screen or on the dashboard',
+      items(workerBalances).length === 0 && ((workerDash.json.leave?.balances as Json[] | undefined) ?? []).length === 0,
+      { balances: workerBalances.json, dashboard: workerDash.json.leave },
     );
 
     /* --------------------------------------------- admin cannot quota it */
@@ -249,8 +251,8 @@ export async function run(ctx: E2EContext): Promise<void> {
 
     const good = await preview(`startDate=${takeDay}&compOffEarnedOn=${offDay}`);
     check(
-      'a valid preview costs one day and leaves one',
-      good.status === 200 && good.json.days === 1 && good.json.balanceAfter === 1 && problems(good).length === 0,
+      'a valid preview costs one day, with no balance for the employee',
+      good.status === 200 && good.json.days === 1 && good.json.balanceAfter === null && problems(good).length === 0,
       good.json,
     );
 
@@ -264,14 +266,14 @@ export async function run(ctx: E2EContext): Promise<void> {
       applied.json.request,
     );
     check(
-      'HR administrators are told, not the manager',
+      'the manager is told, for planning (HR decides on the admin portal)',
       (await count(
-        "SELECT COUNT(*) AS n FROM hr_notifications WHERE user_id = ? AND kind = 'leave_submitted' AND entity_id = ?",
-        [hrBoss.id, requestId],
+        "SELECT COUNT(*) AS n FROM hr_notifications WHERE user_id = ? AND kind = 'leave_submitted' AND entity_id = ? AND body LIKE '%HR will decide%'",
+        [boss.id, requestId],
       )) === 1 &&
         (await count(
           "SELECT COUNT(*) AS n FROM hr_notifications WHERE user_id = ? AND kind = 'leave_submitted' AND entity_id = ?",
-          [boss.id, requestId],
+          [hrBoss.id, requestId],
         )) === 0,
     );
 
@@ -297,22 +299,27 @@ export async function run(ctx: E2EContext): Promise<void> {
     /* ------------------------------------------------------- who decides */
     const managerQueue = await boss.client.get('/hr/team/leave-requests?status=pending');
     check(
-      "it is not in the team manager's queue",
-      managerQueue.status === 200 && !items(managerQueue).some((request) => request.id === requestId),
+      "the team manager sees it in the team's requests",
+      managerQueue.status === 200 && items(managerQueue).some((request) => request.id === requestId),
       managerQueue.json,
     );
     const managerApprove = await boss.client.post(`/hr/team/leave-requests/${requestId}/approve`, {});
-    check('and the team manager cannot decide it', managerApprove.status === 403, managerApprove.json);
-    const hrQueue = await hrBoss.client.get('/hr/team/leave-requests?status=pending');
+    check('but cannot decide it', managerApprove.status === 403, managerApprove.json);
+    const hrAppApprove = await hrBoss.client.post(`/hr/team/leave-requests/${requestId}/approve`, {});
+    check('nor can an HR administrator in the app', hrAppApprove.status === 403, hrAppApprove.json);
+    const moved = await admin.post(`/admin/hr/leave-requests/${requestId}/approve`, {
+      startDate: takeDay2,
+      endDate: takeDay2,
+    });
     check(
-      "it is in an HR administrator's queue",
-      items(hrQueue).some((request) => request.id === requestId),
-      hrQueue.json,
+      'the admin portal cannot move a compensatory day off to other dates',
+      moved.status === 400 && /day asked for/.test(String(moved.json.message)),
+      moved.json,
     );
-    const approved = await hrBoss.client.post(`/hr/team/leave-requests/${requestId}/approve`, {});
+    const approved = await admin.post(`/admin/hr/leave-requests/${requestId}/approve`, {});
     check(
-      'an HR administrator approves it',
-      approved.status === 200 && approved.json.request?.status === 'approved',
+      'the admin portal approves it',
+      approved.status === 200 && approved.json.request?.status === 'approved' && approved.json.request?.paidDays === null,
       approved.json,
     );
     const usedBalance = await balanceOf();

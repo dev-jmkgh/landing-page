@@ -154,6 +154,14 @@ export type HrEmployeeProfile = {
   exitDate: string | null;
   employmentType: HrEmploymentType;
   employmentStatus: HrEmploymentStatus;
+  /**
+   * The day probation ended (migration 039). Earned Leave is credited only for months that
+   * began on or after it. Null on a confirmed employee means "confirmed before this was
+   * recorded" and counts as confirmed.
+   */
+  confirmedOn: string | null;
+  /** The first day of the notice period. No Earned Leave is credited from that month on. */
+  noticeFrom: string | null;
   dateOfBirth: string | null;
   address: string | null;
   emergencyContactName: string | null;

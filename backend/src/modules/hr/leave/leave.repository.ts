@@ -12,7 +12,7 @@ import type { HalfDay, LeaveKind } from '../calendar/calendar.service';
 import type { Page } from '../hr.schema';
 import { teamCondition, type TeamScope } from '../team/teamScope';
 import type { Reviewer } from '../attendance/regularisation.service';
-import type { LeaveRequest, LeaveStatus, LeaveType } from './leave.schema';
+import type { LedgerEntry, LedgerEntryKind, LeaveRequest, LeaveStatus, LeaveType } from './leave.schema';
 
 /**
  * Reads and writes for leave types, allocations and requests.
@@ -94,6 +94,7 @@ interface LeaveTypeRow extends RowDataPacket {
   code: string;
   kind: LeaveKind;
   is_comp_off: number;
+  monthly_accrual: number;
   is_paid: number;
   annual_quota: string | number | null;
   allow_half_day: number;
@@ -101,7 +102,8 @@ interface LeaveTypeRow extends RowDataPacket {
   sort_order: number;
 }
 
-const TYPE_COLUMNS = 'id, name, code, kind, is_comp_off, is_paid, annual_quota, allow_half_day, is_active, sort_order';
+const TYPE_COLUMNS =
+  'id, name, code, kind, is_comp_off, monthly_accrual, is_paid, annual_quota, allow_half_day, is_active, sort_order';
 
 export function toLeaveType(row: LeaveTypeRow): LeaveType {
   return {
@@ -110,6 +112,7 @@ export function toLeaveType(row: LeaveTypeRow): LeaveType {
     code: row.code,
     kind: row.kind,
     isCompOff: Number(row.is_comp_off) === 1,
+    monthlyAccrual: Number(row.monthly_accrual) === 1,
     isPaid: Number(row.is_paid) === 1,
     annualQuota: row.annual_quota === null ? null : Number(row.annual_quota),
     allowHalfDay: Number(row.allow_half_day) === 1,
@@ -193,13 +196,14 @@ export async function insertLeaveType(input: {
  * Built from a FIXED column map rather than COALESCE, because `annualQuota: null` is a
  * real instruction here — "make this type untracked" — and COALESCE cannot tell it from
  * "leave it alone". The keys come from this map, never from the request, so no column
- * name reaches the SQL from outside. `isCompOff` is not in it: the migration sets it.
+ * name reaches the SQL from outside. `isCompOff` and `monthlyAccrual` are not in it: the
+ * migrations set them.
  */
 export async function updateLeaveType(
   id: number,
-  patch: Partial<Omit<LeaveType, 'id' | 'isCompOff'>>,
+  patch: Partial<Omit<LeaveType, 'id' | 'isCompOff' | 'monthlyAccrual'>>,
 ): Promise<void> {
-  const columns: Record<keyof Omit<LeaveType, 'id' | 'isCompOff'>, string> = {
+  const columns: Record<keyof Omit<LeaveType, 'id' | 'isCompOff' | 'monthlyAccrual'>, string> = {
     name: 'name',
     code: 'code',
     kind: 'kind',
@@ -302,6 +306,17 @@ export async function usageFor(userId: number, year: number, db?: Db): Promise<M
   );
 }
 
+/** Days of one employee's PENDING requests of one type, whatever year they fall in. */
+export async function pendingDaysFor(db: Db, userId: number, leaveTypeId: number): Promise<number> {
+  const row = await selectOne<RowDataPacket & { days: string | number }>(
+    db,
+    `SELECT COALESCE(SUM(days), 0) AS days FROM hr_leave_requests
+      WHERE user_id = ? AND leave_type_id = ? AND status = 'pending'`,
+    [userId, leaveTypeId],
+  );
+  return roundDays(Number(row?.days ?? 0));
+}
+
 /* -------------------------------------------------------------------------- */
 /* Requests                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -318,11 +333,19 @@ export interface LeaveRequestRow extends RowDataPacket {
   type_kind: LeaveKind;
   type_is_paid: number;
   type_is_comp_off: number;
+  type_monthly_accrual: number;
   start_date: string;
   end_date: string;
   half_day: HalfDay;
   comp_off_earned_on: string | null;
   days: string | number;
+  paid_days: string | number | null;
+  unpaid_days: string | number | null;
+  unpaid_from: string | null;
+  requested_start_date: string | null;
+  requested_end_date: string | null;
+  requested_half_day: HalfDay | null;
+  requested_days: string | number | null;
   reason: string;
   status: LeaveStatus;
   reviewer_type: 'admin' | 'manager' | null;
@@ -344,10 +367,16 @@ const REQUEST_SELECT = `
          u.name AS employee_name, u.employee_code,
          r.leave_type_id, t.name AS type_name, t.code AS type_code,
          t.kind AS type_kind, t.is_paid AS type_is_paid, t.is_comp_off AS type_is_comp_off,
+         t.monthly_accrual AS type_monthly_accrual,
          DATE_FORMAT(r.start_date, '%Y-%m-%d') AS start_date,
          DATE_FORMAT(r.end_date, '%Y-%m-%d')   AS end_date,
          DATE_FORMAT(r.comp_off_earned_on, '%Y-%m-%d') AS comp_off_earned_on,
          r.half_day, r.days, r.reason, r.status,
+         r.paid_days, r.unpaid_days,
+         DATE_FORMAT(r.unpaid_from, '%Y-%m-%d') AS unpaid_from,
+         DATE_FORMAT(r.requested_start_date, '%Y-%m-%d') AS requested_start_date,
+         DATE_FORMAT(r.requested_end_date, '%Y-%m-%d')   AS requested_end_date,
+         r.requested_half_day, r.requested_days,
          r.reviewer_type, r.reviewer_name, r.reviewed_at, r.review_note,
          r.cancelled_at, r.created_at,
          (r.status = 'pending' OR (r.status = 'approved' AND r.start_date > ${LOCAL_TODAY})) AS can_cancel
@@ -369,12 +398,25 @@ export function toLeaveRequest(row: LeaveRequestRow): LeaveRequest {
       kind: row.type_kind,
       isPaid: Number(row.type_is_paid) === 1,
       isCompOff: Number(row.type_is_comp_off) === 1,
+      monthlyAccrual: Number(row.type_monthly_accrual) === 1,
     },
     startDate: row.start_date,
     endDate: row.end_date,
     halfDay: row.half_day,
     compOffEarnedOn: row.comp_off_earned_on,
     days: roundDays(Number(row.days)),
+    paidDays: row.paid_days === null ? null : roundDays(Number(row.paid_days)),
+    unpaidDays: row.unpaid_days === null ? null : roundDays(Number(row.unpaid_days)),
+    unpaidFrom: row.unpaid_from,
+    requested:
+      row.requested_start_date && row.requested_end_date
+        ? {
+            startDate: row.requested_start_date,
+            endDate: row.requested_end_date,
+            halfDay: row.requested_half_day ?? 'none',
+            days: roundDays(Number(row.requested_days ?? 0)),
+          }
+        : null,
     reason: row.reason,
     status: row.status,
     reviewerType: row.reviewer_type,
@@ -412,6 +454,8 @@ export async function findOverlap(
   start: string,
   end: string,
   halfDay: HalfDay,
+  /** The request being approved with new dates, which cannot overlap itself. */
+  excludeId: number | null = null,
 ): Promise<LeaveRequestRow | null> {
   return selectOne<LeaveRequestRow>(
     db,
@@ -419,9 +463,10 @@ export async function findOverlap(
       WHERE r.user_id = ? AND r.status IN ('pending','approved')
         AND r.start_date <= ? AND r.end_date >= ?
         AND NOT (? <> 'none' AND r.half_day <> 'none' AND r.half_day <> ?)
+        AND r.id <> ?
       ORDER BY r.start_date ASC, r.id ASC
       LIMIT 1`,
-    [userId, end, start, halfDay, halfDay],
+    [userId, end, start, halfDay, halfDay, excludeId ?? 0],
   );
 }
 
@@ -499,26 +544,254 @@ export async function markDecision(
 }
 
 /**
+ * Approves a pending request, with the dates and pay split it is approved with.
+ *
+ * `changes.dates` replaces the dates and day count, keeping what was asked for in the
+ * `requested_*` columns — written only if they are still empty, so the employee's original
+ * request survives however the row is later touched. `changes.pay` is Earned Leave's split.
+ * Guarded on `status = 'pending'` like `markDecision`.
+ */
+export async function markApproved(
+  db: Db,
+  id: number,
+  reviewer: Reviewer,
+  note: string | null,
+  changes: {
+    dates: { startDate: string; endDate: string; halfDay: HalfDay; days: number } | null;
+    pay: { paidDays: number; unpaidDays: number; unpaidFrom: string | null } | null;
+  },
+): Promise<boolean> {
+  const sets = [
+    "status = 'approved'",
+    'reviewed_by = ?',
+    'reviewer_type = ?',
+    'reviewer_name = ?',
+    'reviewed_at = NOW()',
+    'review_note = ?',
+  ];
+  const params: SqlParam[] = [reviewer.id, reviewer.type, reviewer.name ? reviewer.name.slice(0, 120) : null, note];
+
+  if (changes.dates) {
+    // The originals first: in an UPDATE, MySQL assigns left to right, so these read the
+    // row's dates before the assignments after them replace them.
+    sets.push(
+      'requested_start_date = COALESCE(requested_start_date, start_date)',
+      'requested_end_date = COALESCE(requested_end_date, end_date)',
+      'requested_half_day = COALESCE(requested_half_day, half_day)',
+      'requested_days = COALESCE(requested_days, days)',
+      'start_date = ?',
+      'end_date = ?',
+      'half_day = ?',
+      'days = ?',
+    );
+    params.push(changes.dates.startDate, changes.dates.endDate, changes.dates.halfDay, changes.dates.days);
+  }
+  if (changes.pay) {
+    sets.push('paid_days = ?', 'unpaid_days = ?', 'unpaid_from = ?');
+    params.push(changes.pay.paidDays, changes.pay.unpaidDays, changes.pay.unpaidFrom);
+  }
+
+  const result = await run(
+    db,
+    `UPDATE hr_leave_requests SET ${sets.join(', ')} WHERE id = ? AND status = 'pending'`,
+    [...params, id],
+  );
+  return result.affectedRows > 0;
+}
+
+/**
  * Withdraws a request, if it is still the employee's to withdraw.
  *
  * Two guarded statements rather than one, so the caller learns WHICH case applied: an
- * approved leave being withdrawn is news for the manager who approved it, a pending one
- * simply leaves their queue. A single UPDATE could not say which row state it matched.
+ * approved leave being withdrawn is news for the manager who approved it (and gives back
+ * any Earned Leave it was paid from), a pending one simply leaves their queue. A single
+ * UPDATE could not say which row state it matched.
  */
-export async function markCancelled(id: number, userId: number): Promise<'approved' | 'pending' | null> {
-  const approved = await execute(
+export async function markCancelled(db: Db, id: number, userId: number): Promise<'approved' | 'pending' | null> {
+  const approved = await run(
+    db,
     `UPDATE hr_leave_requests SET status = 'cancelled', cancelled_at = NOW()
       WHERE id = ? AND user_id = ? AND status = 'approved' AND start_date > ${LOCAL_TODAY}`,
     [id, userId],
   );
   if (approved.affectedRows > 0) return 'approved';
 
-  const pending = await execute(
+  const pending = await run(
+    db,
     `UPDATE hr_leave_requests SET status = 'cancelled', cancelled_at = NOW()
       WHERE id = ? AND user_id = ? AND status = 'pending'`,
     [id, userId],
   );
   return pending.affectedRows > 0 ? 'pending' : null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* The Earned Leave ledger                                                     */
+/* -------------------------------------------------------------------------- */
+
+export type LedgerInsert = {
+  userId: number;
+  leaveTypeId: number;
+  entryDate: string;
+  kind: LedgerEntryKind;
+  days: number;
+  period?: string | null;
+  leaveRequestId?: number | null;
+  note?: string | null;
+  createdByName?: string | null;
+};
+
+/**
+ * Writes one ledger entry and says whether it was new.
+ *
+ * IDEMPOTENT where it must be: a month's credit and a request's debit or reversal each have
+ * a unique key (migration 039), and a repeat is refused by it and reported as `false` — so
+ * the scheduler can run a month twice, and a retried cancel cannot give the days back
+ * twice. The duplicate is caught by its error code rather than with INSERT IGNORE (which
+ * would also swallow a foreign-key or data error) or ON DUPLICATE KEY UPDATE (whose
+ * affected-row count the driver reports as 1 for an unchanged row, so a repeat could not
+ * be told from a write). Inside a transaction the refused statement alone is rolled back.
+ */
+export async function insertLedgerEntry(db: Db, entry: LedgerInsert): Promise<boolean> {
+  try {
+    await run(
+      db,
+      `INSERT INTO hr_leave_ledger
+         (user_id, leave_type_id, entry_date, entry_kind, days, period, leave_request_id, note, created_by_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        entry.userId,
+        entry.leaveTypeId,
+        entry.entryDate,
+        entry.kind,
+        entry.days,
+        entry.period ?? null,
+        entry.leaveRequestId ?? null,
+        entry.note ? entry.note.slice(0, 255) : null,
+        entry.createdByName ? entry.createdByName.slice(0, 120) : null,
+      ],
+    );
+    return true;
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ER_DUP_ENTRY') return false;
+    throw error;
+  }
+}
+
+export type LedgerTotals = {
+  /** Credits and adjustments, net. */
+  credited: number;
+  /** Paid days approved, net of reversals — a positive number. */
+  used: number;
+  /** The balance: credited − used. */
+  balance: number;
+};
+
+/** One employee's Earned Leave account, summed. On the locked connection inside a decision. */
+export async function ledgerTotals(db: Db, userId: number, leaveTypeId: number): Promise<LedgerTotals> {
+  const row = await selectOne<RowDataPacket & { credited: string | number; used: string | number }>(
+    db,
+    `SELECT COALESCE(SUM(CASE WHEN entry_kind IN ('credit','adjustment') THEN days ELSE 0 END), 0) AS credited,
+            COALESCE(-SUM(CASE WHEN entry_kind IN ('debit','reversal') THEN days ELSE 0 END), 0) AS used
+       FROM hr_leave_ledger
+      WHERE user_id = ? AND leave_type_id = ?`,
+    [userId, leaveTypeId],
+  );
+  const credited = roundDays(Number(row?.credited ?? 0));
+  const used = roundDays(Number(row?.used ?? 0));
+  return { credited, used, balance: roundDays(credited - used) };
+}
+
+/** The debit an approved request was charged, if any — what a cancellation gives back. */
+export async function debitFor(db: Db, requestId: number): Promise<number> {
+  const row = await selectOne<RowDataPacket & { days: string | number }>(
+    db,
+    "SELECT days FROM hr_leave_ledger WHERE leave_request_id = ? AND entry_kind = 'debit' LIMIT 1",
+    [requestId],
+  );
+  return row ? roundDays(-Number(row.days)) : 0;
+}
+
+interface LedgerRow extends RowDataPacket {
+  id: number;
+  entry_date: string;
+  entry_kind: LedgerEntryKind;
+  days: string | number;
+  period: string | null;
+  leave_request_id: number | null;
+  note: string | null;
+  created_by_name: string | null;
+  created_at: Date | string;
+}
+
+/**
+ * One page of an account, newest first, each line with the balance after it.
+ *
+ * The running balance without a window function: the balance after the page's newest line
+ * is the whole balance less every line newer than it — the lines on the pages before this
+ * one — and each line after that is the one above it less that line's days.
+ */
+export async function ledgerPage(
+  userId: number,
+  leaveTypeId: number,
+  paging: { page: number; pageSize: number },
+): Promise<Page<LedgerEntry> & { balance: number }> {
+  const offset = (paging.page - 1) * paging.pageSize;
+  const where = 'WHERE user_id = ? AND leave_type_id = ?';
+  const order = 'ORDER BY entry_date DESC, id DESC';
+
+  const [summary, newer, rows] = await Promise.all([
+    queryOne<RowDataPacket & { total: number; balance: string | number }>(
+      `SELECT COUNT(*) AS total, COALESCE(SUM(days), 0) AS balance FROM hr_leave_ledger ${where}`,
+      [userId, leaveTypeId],
+    ),
+    offset === 0
+      ? Promise.resolve(null)
+      : // LIMIT interpolated: computed from Zod-validated positive integers.
+        queryOne<RowDataPacket & { days: string | number }>(
+          `SELECT COALESCE(SUM(days), 0) AS days
+             FROM (SELECT days FROM hr_leave_ledger ${where} ${order} LIMIT ${Number(offset)}) AS newer`,
+          [userId, leaveTypeId],
+        ),
+    query<LedgerRow>(
+      `SELECT id, DATE_FORMAT(entry_date, '%Y-%m-%d') AS entry_date, entry_kind, days, period,
+              leave_request_id, note, created_by_name, created_at
+         FROM hr_leave_ledger ${where} ${order}
+        LIMIT ${Number(paging.pageSize)} OFFSET ${Number(offset)}`,
+      [userId, leaveTypeId],
+    ),
+  ]);
+
+  const balance = roundDays(Number(summary?.balance ?? 0));
+  let running = roundDays(balance - Number(newer?.days ?? 0));
+  const items = rows.map((row): LedgerEntry => {
+    const days = roundDays(Number(row.days));
+    const entry: LedgerEntry = {
+      id: row.id,
+      entryDate: row.entry_date,
+      kind: row.entry_kind,
+      days,
+      balanceAfter: running,
+      period: row.period,
+      leaveRequestId: row.leave_request_id,
+      note: row.note,
+      createdByName: row.created_by_name,
+      createdAt: new Date(row.created_at).toISOString(),
+    };
+    running = roundDays(running - days);
+    return entry;
+  });
+
+  return { items, total: Number(summary?.total ?? 0), page: paging.page, pageSize: paging.pageSize, balance };
+}
+
+/** The Earned Leave type: the active one with monthly accrual, else any with it. */
+export async function findAccrualType(db?: Db): Promise<LeaveType | null> {
+  const row = await selectOne<LeaveTypeRow>(
+    db,
+    `SELECT ${TYPE_COLUMNS} FROM hr_leave_types WHERE monthly_accrual = 1 ORDER BY is_active DESC, id ASC LIMIT 1`,
+  );
+  return row ? toLeaveType(row) : null;
 }
 
 export type RequestFilters = {
@@ -531,6 +804,10 @@ export type RequestFilters = {
   q?: string;
   /** Restricts to a team manager's team (never the manager). */
   team?: TeamScope;
+  /** Only the kinds a team manager decides in the app (work from home, field work). */
+  teamDecidable?: boolean;
+  /** Only leave (kind 'leave'), which HR decides. */
+  leaveOnly?: boolean;
   /**
    * newest — newest first (an employee's own history).
    * queue  — pending first and oldest first within them, so the request that has waited
@@ -572,10 +849,11 @@ function requestConditions(filters: Omit<RequestFilters, 'order'>): { where: str
     const team = teamCondition(filters.team, 'u');
     conditions.push(team.sql);
     params.push(...team.params);
-    // Compensatory leave is decided by HR administrators only, so it never sits in a
-    // team manager's queue.
-    if (!filters.team.everyone) conditions.push('t.is_comp_off = 0');
   }
+  // Only work from home and field work are decided in the app; leave is HR's, on the
+  // admin portal. A manager still SEES their team's leave, but it is not waiting for them.
+  if (filters.teamDecidable) conditions.push("t.kind <> 'leave'");
+  if (filters.leaveOnly) conditions.push("t.kind = 'leave'");
 
   return { where: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '', params };
 }
@@ -619,7 +897,9 @@ export async function listRequests(
   };
 }
 
-export async function countPendingRequests(filters: { userId?: number; team?: TeamScope } = {}): Promise<number> {
+export async function countPendingRequests(
+  filters: { userId?: number; team?: TeamScope; teamDecidable?: boolean } = {},
+): Promise<number> {
   const { where, params } = requestConditions({ ...filters, status: 'pending' });
   const row = await queryOne<RowDataPacket & { total: number }>(
     `SELECT COUNT(*) AS total

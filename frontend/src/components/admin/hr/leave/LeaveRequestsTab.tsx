@@ -377,9 +377,17 @@ export function LeaveRequestsTab({
                   key: 'days',
                   header: 'Days',
                   align: 'end',
-                  width: '5rem',
+                  width: '6.5rem',
                   nowrap: true,
-                  render: (row) => formatDayCount(row.days),
+                  render: (row) =>
+                    row.unpaidDays && row.unpaidDays > 0 ? (
+                      <CellStack
+                        primary={formatDayCount(row.days)}
+                        secondary={`${formatDayCount(row.unpaidDays)} unpaid`}
+                      />
+                    ) : (
+                      formatDayCount(row.days)
+                    ),
                 },
                 {
                   /* No width: the column that absorbs whatever space is left. */

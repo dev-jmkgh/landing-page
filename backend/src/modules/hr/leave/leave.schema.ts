@@ -47,6 +47,13 @@ export type LeaveType = {
    * edit.
    */
   isCompOff: boolean;
+  /**
+   * Earned Leave (migration 039): no annual quota; 1 day is credited for each calendar month
+   * worked with no loss of pay, and the balance is a running ledger (`hr_leave_ledger`),
+   * carried forward. Days approved beyond it are unpaid. Set by the migration, never by an
+   * edit.
+   */
+  monthlyAccrual: boolean;
   isPaid: boolean;
   /** Days a year. Null means UNTRACKED: no balance exists, and none is shown. */
   annualQuota: number | null;
@@ -62,6 +69,14 @@ export type LeaveType = {
  * no balance" and "you have used it all" are different statements, and only one of
  * them is true of a type HR has not set an entitlement for. `used` and `pending` are
  * always real counts, because the requests behind them exist either way.
+ *
+ * EARNED LEAVE is not a year's: it is the running ledger, carried forward, whatever `year`
+ * says. `entitled` is everything credited or adjusted, `used` the paid days approved (net
+ * of reversals), and `available` the ledger's balance — `entitled - used`. `pending` is NOT
+ * taken off it: a pending request holds nothing, because days beyond the balance are
+ * approved as unpaid rather than refused.
+ *
+ * The admin portal reads these. The employee's app is never sent a balance.
  */
 export type LeaveBalance = {
   leaveType: LeaveType;
@@ -83,14 +98,32 @@ export type LeaveRequest = {
   userId: number;
   employeeName: string;
   employeeCode: string;
-  leaveType: { id: number; name: string; code: string; kind: LeaveKind; isPaid: boolean; isCompOff: boolean };
+  leaveType: {
+    id: number;
+    name: string;
+    code: string;
+    kind: LeaveKind;
+    isPaid: boolean;
+    isCompOff: boolean;
+    monthlyAccrual: boolean;
+  };
   startDate: string;
   endDate: string;
   halfDay: HalfDay;
   /** Compensatory leave only: the weekly off or holiday worked to earn it. */
   compOffEarnedOn: string | null;
-  /** Working days the request costs, fixed when it was raised. */
+  /** Working days the request costs, fixed when it was raised (or when HR changed the dates). */
   days: number;
+  /**
+   * Earned Leave, once approved: the days paid from the balance and the days that are loss
+   * of pay (`paidDays + unpaidDays = days`). The paid days come first; `unpaidFrom` is the
+   * first unpaid working day. Null on every other request.
+   */
+  paidDays: number | null;
+  unpaidDays: number | null;
+  unpaidFrom: string | null;
+  /** What the employee asked for, when HR approved different dates. Null otherwise. */
+  requested: { startDate: string; endDate: string; halfDay: HalfDay; days: number } | null;
   reason: string;
   status: LeaveStatus;
   /** 'admin' (the admin portal) or 'manager' (a team manager in the app), once decided. */
@@ -105,6 +138,51 @@ export type LeaveRequest = {
 };
 
 export type Holiday = { id: number; date: string; name: string; isOptional: boolean };
+
+export const LEDGER_ENTRY_KINDS = ['credit', 'debit', 'reversal', 'adjustment'] as const;
+export type LedgerEntryKind = (typeof LEDGER_ENTRY_KINDS)[number];
+
+/**
+ * One line of an Earned Leave account (migration 039).
+ *
+ *   credit      the month's day, written by the scheduler on the 1st of the next month
+ *   debit       the paid days of an approved request (negative)
+ *   reversal    those days given back when the approved leave was cancelled
+ *   adjustment  an administrator's correction or opening balance, either sign
+ */
+export type LedgerEntry = {
+  id: number;
+  entryDate: string;
+  kind: LedgerEntryKind;
+  /** Signed: positive adds to the balance, negative takes from it. */
+  days: number;
+  /** The balance once this entry is counted (entries in date order, then id). */
+  balanceAfter: number;
+  /** Monthly credits: the month earned, `YYYY-MM`. */
+  period: string | null;
+  leaveRequestId: number | null;
+  note: string | null;
+  createdByName: string | null;
+  createdAt: string;
+};
+
+/** What approving a request as it stands (or with the changes asked for) would do. */
+export type ApprovalPreview = {
+  startDate: string;
+  endDate: string;
+  halfDay: HalfDay;
+  /** Working days the approved request would cost. */
+  days: number;
+  excluded: Array<{ date: string; reason: 'holiday' | 'weekly_off' | 'not_employed'; name?: string }>;
+  /** Earned Leave: the balance before this approval, and how the days would be paid. Null otherwise. */
+  balance: number | null;
+  paidDays: number | null;
+  unpaidDays: number | null;
+  /** The most that may be paid: the days, or the balance if smaller. */
+  maxPaidDays: number | null;
+  /** Every reason the approval would be refused. Empty means it would go through. */
+  problems: string[];
+};
 
 /**
  * A day worked that earns compensatory leave and is still free to use: a weekly off or a
@@ -211,6 +289,12 @@ export const teamMembersQuerySchema = pageQuerySchema.extend({
 
 export const teamLeaveQuerySchema = pageQuerySchema.extend({
   status: z.enum([...LEAVE_STATUSES, 'all']).default('pending'),
+  /**
+   * decidable  work from home and field work — what the manager decides
+   * leave      leave of every kind — HR decides it; the manager sees it to plan around
+   * all        both (the default, and what app builds before 1.3.0 ask for)
+   */
+  scope: z.enum(['all', 'decidable', 'leave']).default('all'),
 });
 
 /* -------------------------------------------------------------------------- */
@@ -281,6 +365,80 @@ export const allocationSchema = z.object({
     .transform((value) => (value && value.length > 0 ? value : null)),
 });
 export type AllocationInput = z.infer<typeof allocationSchema>;
+
+/**
+ * Approving from the admin portal, with the changes an administrator may make:
+ *
+ *   startDate / endDate  approve different dates from those asked for (fewer days, or
+ *                        moved). Both or neither; not for compensatory leave.
+ *   paidDays             Earned Leave only: how many of the days to pay from the balance.
+ *                        Left out, as many as the balance covers. The rest is loss of pay.
+ *
+ * `.nullish()` throughout: the website sends `null` for a field left alone.
+ */
+export const approveSchema = z
+  .object({
+    note: z
+      .string()
+      .trim()
+      .max(500, 'Keep the note to 500 characters or fewer.')
+      .nullish()
+      .transform((value) => (value && value.length > 0 ? value : null)),
+    startDate: calendarDateField.nullish(),
+    endDate: calendarDateField.nullish(),
+    paidDays: z
+      .number({ invalid_type_error: 'Enter a number of days.' })
+      .int('Use whole days.')
+      .min(0, 'Use 0 or more days.')
+      .max(365, 'Use 365 days or fewer.')
+      .nullish(),
+  })
+  .superRefine((value, context) => {
+    if (!value.startDate !== !value.endDate) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [value.startDate ? 'endDate' : 'startDate'],
+        message: 'Give both the first and the last day.',
+      });
+    }
+  });
+export type ApproveInput = z.infer<typeof approveSchema>;
+
+/** The same changes as a query string, for the preview the approve dialog shows. */
+export const approvalPreviewQuerySchema = z.object({
+  startDate: calendarDateField.optional(),
+  endDate: calendarDateField.optional(),
+  paidDays: z.coerce.number().int().min(0).max(365).optional(),
+});
+export type ApprovalPreviewQuery = z.infer<typeof approvalPreviewQuerySchema>;
+
+/** One employee's Earned Leave ledger, newest first, a page at a time. */
+export const ledgerQuerySchema = pageQuerySchema.extend({
+  userId: z.coerce.number().int().positive(),
+});
+
+/**
+ * An administrator's adjustment: an opening balance carried over from before, or a
+ * correction. Signed, in whole or half days, never zero; the note is required because
+ * an adjustment with no reason cannot be checked later.
+ */
+export const ledgerAdjustmentSchema = z.object({
+  userId: z.coerce.number().int().positive(),
+  days: z
+    .number({ invalid_type_error: 'Enter a number of days.', required_error: 'Enter a number of days.' })
+    .min(-365, 'Use -365 to 365 days.')
+    .max(365, 'Use -365 to 365 days.')
+    .refine((value) => value !== 0, 'Use a number other than 0.')
+    .refine((value) => Number.isInteger(value * 2), 'Use whole or half days.'),
+  /** The day it takes effect. Defaults to today. */
+  entryDate: calendarDateField.nullish(),
+  note: z
+    .string({ required_error: 'Say why the balance is being adjusted.' })
+    .trim()
+    .min(3, 'Say why the balance is being adjusted.')
+    .max(255, 'Keep the note to 255 characters or fewer.'),
+});
+export type LedgerAdjustmentInput = z.infer<typeof ledgerAdjustmentSchema>;
 
 export const adminRequestsQuerySchema = pageQuerySchema.extend({
   status: z.enum([...LEAVE_STATUSES, 'all']).default('all'),

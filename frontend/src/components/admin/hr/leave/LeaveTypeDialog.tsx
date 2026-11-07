@@ -76,6 +76,8 @@ export function LeaveTypeDialog({
   const quotaTracked = quotaAllowed && tracked;
   // Compensatory leave's kind, quota and half-day rule are fixed: only the rest is editable.
   const compOff = existing?.isCompOff === true;
+  // Earned Leave's are too: always paid leave, whole days, credited monthly with no quota.
+  const accrual = existing?.monthlyAccrual === true;
 
   /* --------------------------------------------------------- validation */
 
@@ -264,11 +266,18 @@ export function LeaveTypeDialog({
             </div>
           </div>
 
-          {compOff ? (
+          {accrual ? (
+            <FormAlert variant="info">
+              Earned Leave has no annual quota. 1 day is credited on the 1st of each month for the month
+              before, to confirmed employees who worked it with no loss of pay and were not on notice. The
+              balance carries forward and is shown to HR only. It is always paid leave in whole days; days
+              approved past the balance are loss of pay.
+            </FormAlert>
+          ) : compOff ? (
             <FormAlert variant="info">
               Compensatory leave has no quota. Each employee’s balance is the weekly offs and holidays they
               worked a full day on, still within the time limit in HR settings. It is always a whole day, and
-              only HR administrators approve it — not team managers.
+              it is approved by HR on this website — not by team managers.
             </FormAlert>
           ) : (
             <>
@@ -360,18 +369,20 @@ export function LeaveTypeDialog({
           )}
 
           <div className="tc-choice-list">
-            <div className="tc-choice">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={isPaid}
-                  disabled={saving}
-                  onChange={(event) => setIsPaid(event.target.checked)}
-                />
-                <span>Paid — the day is paid in payroll</span>
-              </label>
-            </div>
-            {compOff ? null : (
+            {accrual ? null : (
+              <div className="tc-choice">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={isPaid}
+                    disabled={saving}
+                    onChange={(event) => setIsPaid(event.target.checked)}
+                  />
+                  <span>Paid — the day is paid in payroll</span>
+                </label>
+              </div>
+            )}
+            {compOff || accrual ? null : (
               <div className="tc-choice">
                 <label>
                   <input

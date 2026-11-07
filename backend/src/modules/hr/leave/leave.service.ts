@@ -1,4 +1,4 @@
-import { query, withTransaction, type RowDataPacket } from '../../../db/pool';
+import { withTransaction } from '../../../db/pool';
 import { HttpError, badRequest, notFound } from '../../../utils/httpError';
 import { logger } from '../../../utils/logger';
 import type { Reviewer } from '../attendance/regularisation.service';
@@ -6,6 +6,7 @@ import {
   companyToday,
   countLeaveDays,
   daysBetween,
+  leaveWorkingDates,
   type HalfDay,
   type LeaveDayCount,
 } from '../calendar/calendar.service';
@@ -15,17 +16,22 @@ import { compOffUseBy, earns, freeCompOffDays, workedOffDay, type WorkedOffDay }
 import {
   allocationsFor,
   claimedCompOffDays,
+  debitFor,
   findLeaveType,
   findOverlap,
   findRequestByClientKey,
   findRequestRow,
+  insertLedgerEntry,
   insertRequest,
+  ledgerTotals,
   listLeaveTypes,
   lockEmployee,
+  markApproved,
   markCancelled,
   markDecision,
   nextApprovedRow,
   countPendingRequests,
+  pendingDaysFor,
   roundDays,
   toLeaveRequest,
   usageFor,
@@ -34,7 +40,7 @@ import {
 } from './leave.repository';
 import {
   LEAVE_RULES,
-  type LeaveBalance,
+  type ApprovalPreview,
   type LeaveBalanceWithAllocation,
   type LeaveRequest,
   type LeaveType,
@@ -47,6 +53,15 @@ import {
  * allocation for the year, else the type's annual quota — minus approved days, minus
  * pending days, computed whenever it is asked for. A cancelled or re-decided request
  * therefore cannot leave a balance that disagrees with the requests behind it.
+ *
+ * EARNED LEAVE IS THE EXCEPTION (migration 039): a running ledger of monthly credits,
+ * debits for approved paid days, reversals and adjustments, carried forward. Only the
+ * admin portal sees it. An application is never refused for want of balance — HR approves
+ * it, and the days the balance does not cover are loss of pay.
+ *
+ * WHO DECIDES. Leave of every kind (Earned Leave, compensatory leave) is decided by HR on
+ * the admin portal, which may change the dates or the paid days on approval. Team managers
+ * decide work from home and field work in the app, and see their team's leave.
  *
  * THE DAY COUNT COMES FROM THE CALENDAR. `countLeaveDays` is the same classifier the
  * attendance month view and payroll use, so a request, a payslip and a report can never
@@ -127,8 +142,24 @@ async function computeBalances(
   const allocations = await allocationsFor(userId, year, db);
   const usage = await usageFor(userId, year, db);
   const free = types.some((type) => type.isCompOff) ? (await freeCompOffDays(userId, db)).length : 0;
+  const accrual = types.find((type) => type.monthlyAccrual);
+  const ledger = accrual ? await ledgerTotals(db, userId, accrual.id) : null;
+  const pendingAccrual = accrual ? await pendingDaysFor(db, userId, accrual.id) : 0;
 
   return types.map((type) => {
+    // Earned Leave: the ledger, carried forward — not the year's (see LeaveBalance).
+    if (type.monthlyAccrual && ledger) {
+      return {
+        leaveType: type,
+        year,
+        tracked: true,
+        entitled: ledger.credited,
+        used: ledger.used,
+        pending: pendingAccrual,
+        available: ledger.balance,
+        allocation: null,
+      };
+    }
     if (type.isCompOff) {
       const { used, pending } = usage.get(type.id) ?? { used: 0, pending: 0 };
       return {
@@ -162,18 +193,10 @@ async function computeBalances(
 }
 
 /**
- * The employee's balance for every ACTIVE leave type (kind 'leave') in `year`.
- *
- * Exported for the dashboard. Untracked types are included with `tracked: false` and null
- * `entitled` / `available`; a caller that wants only real balances filters on `tracked`.
+ * The admin view: every active leave type's balance, each with the per-person override
+ * behind it. The employee's app is never sent a balance — the client's rule is that only
+ * HR sees it.
  */
-export async function balancesFor(userId: number, year: number): Promise<LeaveBalance[]> {
-  const types = await listLeaveTypes({ activeOnly: true, kind: 'leave' });
-  const balances = await computeBalances(userId, year, types);
-  return balances.map(({ allocation: _allocation, ...balance }) => balance);
-}
-
-/** The admin view: the same balances, each with the per-person override behind it. */
 export async function balancesWithAllocationsFor(
   userId: number,
   year: number,
@@ -432,17 +455,22 @@ async function assessState(
     return { problems, tracked: true, available: free.length };
   }
 
+  // Earned Leave is never refused for want of balance: HR approves it, and the days the
+  // balance does not cover are loss of pay. Nor is the balance the employee's to see.
+  if (type.monthlyAccrual) return { problems, tracked: true, available: null };
+
   const year = Number(draft.startDate.slice(0, 4));
   const [balance] = await computeBalances(userId, year, [type], db);
   const tracked = balance?.tracked ?? false;
   const available = balance?.available ?? null;
 
   // Pending requests count against what is left, so two applications cannot together
-  // promise days that only one of them can have.
+  // promise days that only one of them can have. The refusal names no number: balances
+  // are for HR to see.
   if (tracked && available !== null && days > 0 && roundDays(available - days) < 0) {
     problems.push({
       field: 'form',
-      message: `You have ${dayCount(Math.max(0, available))} of ${type.name} left.`,
+      message: `This is more ${type.name} than you have left. Please contact HR.`,
     });
   }
 
@@ -469,35 +497,36 @@ export type LeavePreview = {
   days: number;
   excluded: LeaveDayCount['excluded'];
   tracked: boolean;
-  /** What would be left after this request, or null for an untracked type. */
-  balanceAfter: number | null;
+  /**
+   * Always null: the employee is not shown a balance (the client's rule — only HR sees it).
+   * Kept in the response so app builds that read it still render.
+   */
+  balanceAfter: null;
   /** Every reason the application would be refused. Empty means it would be accepted. */
   problems: string[];
 };
 
 /**
  * The same checks as an application, reported rather than thrown, so the app can say
- * "3 working days · 2 left after this" — or exactly what is wrong — before submitting.
+ * "3 working days" — or exactly what is wrong — before submitting.
  */
 export async function previewLeave(userId: number, draft: DraftRequest): Promise<LeavePreview> {
   const assessment = await assessStatic(userId, draft);
   const problems = [...assessment.problems];
 
   let tracked = false;
-  let balanceAfter: number | null = null;
 
   if (assessment.type) {
     const state = await assessState(null, userId, assessment.type, draft, assessment.count.days);
     problems.push(...state.problems);
     tracked = state.tracked;
-    balanceAfter = state.available === null ? null : roundDays(state.available - assessment.count.days);
   }
 
   return {
     days: assessment.count.days,
     excluded: assessment.count.excluded,
     tracked,
-    balanceAfter,
+    balanceAfter: null,
     problems: problems.map((problem) => problem.message),
   };
 }
@@ -513,22 +542,6 @@ function isDuplicateKey(error: unknown): boolean {
 /** The duplicate was on the compensatory leave claim, not on the client key. */
 function isDuplicateClaim(error: unknown): boolean {
   return isDuplicateKey(error) && String((error as { message?: string }).message).includes('uq_hr_leave_requests_comp_off');
-}
-
-/**
- * Compensatory leave is decided by HR administrators, not by the employee's manager — so
- * they are told when one is asked for. The admin portal's queue shows it as well.
- */
-async function hrAdminIds(exceptUserId: number): Promise<number[]> {
-  const rows = await query<RowDataPacket & { id: number }>(
-    `SELECT id FROM hr_users
-      WHERE role = 'hr_admin' AND is_active = 1 AND approval_status = 'approved'
-        AND deleted_at IS NULL AND id <> ?
-      ORDER BY id ASC
-      LIMIT 50`,
-    [exceptUserId],
-  );
-  return rows.map((row) => row.id);
 }
 
 export type ApplyResult = { request: LeaveRequest; deduplicated: boolean };
@@ -603,21 +616,23 @@ export async function applyForLeave(
   const row = (await findRequestRow(outcome.id))!;
   if (!outcome.deduplicated) {
     logger.info('HR leave requested', { userId, id: outcome.id, type: type.code, days });
-    if (type.isCompOff) {
-      await notifyHr({
-        userIds: await hrAdminIds(userId),
-        kind: 'leave_submitted',
-        title: `${type.name} request from ${row.employee_name}`,
-        body: `${humanDate(row.start_date)}${earnedLabel(row.comp_off_earned_on)}. Waiting for an HR administrator's decision.`,
-        entityType: 'leave_request',
-        entityId: row.id,
-      });
-    } else if (row.manager_id) {
+    /*
+     * The manager is told either way. Work from home and field work wait for THEIR decision;
+     * leave is HR's to decide on the admin portal (whose queue and badge show it), and the
+     * manager hears of it only to plan around it.
+     */
+    if (row.manager_id) {
+      const range = `${humanRange(row.start_date, row.end_date)}${halfLabel(row.half_day)}${earnedLabel(
+        row.comp_off_earned_on,
+      )}`;
       await notifyHr({
         userIds: [row.manager_id],
         kind: 'leave_submitted',
         title: `${type.name} request from ${row.employee_name}`,
-        body: `${humanRange(row.start_date, row.end_date)}${halfLabel(row.half_day)} · ${dayCount(days)}. Waiting for your decision.`,
+        body:
+          type.kind === 'leave'
+            ? `${range} · ${dayCount(days)}. HR will decide on it.`
+            : `${range} · ${dayCount(days)}. Waiting for your decision.`,
         entityType: 'leave_request',
         entityId: row.id,
       });
@@ -639,7 +654,14 @@ export async function cancelLeave(userId: number, id: number): Promise<LeaveRequ
   const current = await findRequestRow(id);
   if (!current || current.user_id !== userId) throw notFound('Leave request not found.');
 
-  const was = await markCancelled(id, userId);
+  // Under the employee's lock, like an approval: the Earned Leave it was paid from goes
+  // back in the same transaction that cancels it.
+  const was = await withTransaction(async (connection) => {
+    await lockEmployee(connection, userId);
+    const outcome = await markCancelled(connection, id, userId);
+    if (outcome === 'approved') await reverseDebit(connection, current, 'Cancelled by the employee', null);
+    return outcome;
+  });
   const after = (await findRequestRow(id))!;
 
   if (!was) {
@@ -672,15 +694,204 @@ export async function cancelLeave(userId: number, id: number): Promise<LeaveRequ
 /* Deciding                                                                    */
 /* -------------------------------------------------------------------------- */
 
+/** What an administrator may change when approving. Absent fields leave the request as asked. */
+export type ApprovalChanges = {
+  startDate?: string | null;
+  endDate?: string | null;
+  /** Earned Leave only: how many of the days are paid from the balance. */
+  paidDays?: number | null;
+};
+
+/** How a request would be approved — the dates, the day count and, for Earned Leave, the pay. */
+type ApprovalPlan = {
+  type: LeaveType | null;
+  startDate: string;
+  endDate: string;
+  halfDay: HalfDay;
+  days: number;
+  excluded: LeaveDayCount['excluded'];
+  /** Set when the dates differ from those asked for. */
+  datesChanged: boolean;
+  /** Earned Leave only. */
+  balance: number | null;
+  maxPaidDays: number | null;
+  pay: { paidDays: number; unpaidDays: number; unpaidFrom: string | null } | null;
+  problems: string[];
+};
+
+/**
+ * The most of `days` the balance can pay. Whole days, because the paid days of a request
+ * are its FIRST working days and a day is either paid or not; a half-day request is paid
+ * if there is half a day to pay it with.
+ */
+function payableDays(days: number, balance: number): number {
+  if (days < 1) return balance >= days ? days : 0;
+  return Math.min(days, Math.max(0, Math.floor(balance)));
+}
+
+/**
+ * Works out an approval without making it: the checks the decision runs, collected rather
+ * than thrown, so the approve dialog can show the split — and every reason it would be
+ * refused — before the administrator confirms. `db` is the locked connection when deciding.
+ */
+async function planApproval(db: Db, row: LeaveRequestRow, changes: ApprovalChanges): Promise<ApprovalPlan> {
+  const problems: string[] = [];
+  const type = await findLeaveType(row.leave_type_id, db);
+
+  const startDate = changes.startDate ?? row.start_date;
+  const endDate = changes.endDate ?? row.end_date;
+  const datesChanged = startDate !== row.start_date || endDate !== row.end_date;
+  // Moved dates are whole days; a half day survives only if its one date is kept.
+  const halfDay: HalfDay = datesChanged ? 'none' : row.half_day;
+
+  let days = roundDays(Number(row.days));
+  let excluded: LeaveDayCount['excluded'] = [];
+
+  if (datesChanged) {
+    if (type?.isCompOff) {
+      problems.push('Compensatory leave is approved for the day asked for. Reject it instead if that day cannot be given.');
+    } else if (endDate < startDate) {
+      problems.push('The last day cannot be before the first day.');
+    } else if (daysBetween(startDate, endDate) + 1 > LEAVE_RULES.maxSpanDays) {
+      problems.push(`One request can cover at most ${LEAVE_RULES.maxSpanDays} days.`);
+    } else if (startDate.slice(0, 4) !== endDate.slice(0, 4)) {
+      problems.push('The dates must fall in one calendar year.');
+    } else {
+      const count = await countLeaveDays(row.user_id, startDate, endDate, halfDay);
+      days = count.days;
+      excluded = count.excluded;
+      if (days === 0) problems.push(nothingToApplyFor(startDate, endDate, count).replace('apply for', 'approve'));
+
+      const overlap = await findOverlap(db, row.user_id, startDate, endDate, halfDay, row.id);
+      if (overlap) {
+        problems.push(
+          `Those dates overlap ${row.employee_name}'s ${overlap.status} ${overlap.type_name} request for ${humanRange(
+            overlap.start_date,
+            overlap.end_date,
+          )}${halfLabel(overlap.half_day)}.`,
+        );
+      }
+    }
+  }
+
+  if (changes.paidDays !== undefined && changes.paidDays !== null && !type?.monthlyAccrual) {
+    problems.push(`Only Earned Leave is split into paid and unpaid days; ${row.type_name} is approved as it is.`);
+  }
+
+  let balance: number | null = null;
+  let maxPaidDays: number | null = null;
+  let pay: ApprovalPlan['pay'] = null;
+
+  if (type?.isCompOff) {
+    /*
+     * The day worked must still have earned it: its attendance may have been corrected
+     * since. Its lapse is not re-checked — the request was raised in time, and the day off
+     * was checked to fall within the validity then.
+     */
+    const why = row.comp_off_earned_on
+      ? whyNotEarned(await workedOffDay(row.user_id, row.comp_off_earned_on))
+      : 'The request does not say which weekly off or holiday was worked.';
+    if (why) problems.push(`This cannot be approved. ${why}`);
+  } else if (type?.monthlyAccrual) {
+    // The paid days come out of the balance; whatever it does not cover is loss of pay.
+    balance = (await ledgerTotals(db, row.user_id, type.id)).balance;
+    maxPaidDays = payableDays(days, balance);
+    const paidDays = changes.paidDays ?? maxPaidDays;
+    if (paidDays > days) {
+      problems.push(`The request is ${dayCount(days)}, so at most ${dayCount(days)} can be paid.`);
+    } else if (paidDays > maxPaidDays) {
+      problems.push(
+        `${row.employee_name} has ${dayCount(Math.max(0, balance))} of ${type.name}, so at most ${dayCount(
+          maxPaidDays,
+        )} can be paid.`,
+      );
+    } else if (days > 0) {
+      const unpaidDays = roundDays(days - paidDays);
+      let unpaidFrom: string | null = null;
+      if (unpaidDays > 0) {
+        const { workingDates } = await leaveWorkingDates(row.user_id, startDate, endDate);
+        unpaidFrom = workingDates[Math.floor(paidDays)] ?? null;
+      }
+      pay = { paidDays, unpaidDays, unpaidFrom };
+    }
+  } else if (type) {
+    /*
+     * A quota type: an approval must never take approved days past the entitlement. Other
+     * PENDING requests are not counted — they have not been granted, and each faces this
+     * same check when it is.
+     */
+    const year = Number(startDate.slice(0, 4));
+    const [standing] = await computeBalances(row.user_id, year, [type], db);
+    if (standing?.tracked && standing.entitled !== null) {
+      const left = roundDays(standing.entitled - standing.used);
+      if (roundDays(left - days) < 0) {
+        problems.push(
+          `Approving this would take ${row.employee_name} past their ${type.name} entitlement: ${dayCount(
+            Math.max(0, left),
+          )} left of ${dayCount(standing.entitled)}, and this request is ${dayCount(days)}.`,
+        );
+      }
+    }
+  }
+
+  return { type, startDate, endDate, halfDay, days, excluded, datesChanged, balance, maxPaidDays, pay, problems };
+}
+
+/**
+ * What approving would do, for the admin portal's approve dialog: the days, the Earned
+ * Leave balance and the paid / unpaid split — and every reason it would be refused.
+ */
+export async function previewApproval(id: number, changes: ApprovalChanges): Promise<ApprovalPreview> {
+  const row = await findRequestRow(id);
+  if (!row) throw notFound('Leave request not found.');
+  const plan = await planApproval(null, row, changes);
+  const problems = [...plan.problems];
+  if (row.status !== 'pending') problems.unshift('That request has already been decided.');
+  return {
+    startDate: plan.startDate,
+    endDate: plan.endDate,
+    halfDay: plan.halfDay,
+    days: plan.days,
+    excluded: plan.excluded,
+    balance: plan.balance,
+    paidDays: plan.pay?.paidDays ?? (plan.type?.monthlyAccrual ? 0 : null),
+    unpaidDays: plan.pay?.unpaidDays ?? (plan.type?.monthlyAccrual ? plan.days : null),
+    maxPaidDays: plan.maxPaidDays,
+    problems,
+  };
+}
+
+/**
+ * Gives back the Earned Leave an approved request was paid from, when it is cancelled.
+ * The unique (request, kind) key makes it once only, whoever cancels and however often.
+ */
+export async function reverseDebit(
+  db: Db,
+  row: Pick<LeaveRequestRow, 'id' | 'user_id' | 'leave_type_id' | 'start_date' | 'end_date' | 'half_day'>,
+  note: string,
+  by: string | null,
+): Promise<void> {
+  const days = await debitFor(db, row.id);
+  if (days <= 0) return;
+  await insertLedgerEntry(db, {
+    userId: row.user_id,
+    leaveTypeId: row.leave_type_id,
+    entryDate: companyToday(),
+    kind: 'reversal',
+    days,
+    leaveRequestId: row.id,
+    note: `${note}: ${humanRange(row.start_date, row.end_date)}${halfLabel(row.half_day)}`,
+    createdByName: by,
+  });
+}
+
 /**
  * Approves or rejects a pending request. Shared by the admin portal and team managers;
  * WHO may decide is the caller's check, this enforces only the rules of the decision.
  *
- * Approval re-checks the balance, inside a transaction holding the employee's row lock:
- * the entitlement may have been lowered since the request was raised, or another
- * request approved in the meantime, and an approval must never take approved days past
- * the entitlement. Other PENDING requests are not counted here — they have not been
- * granted, and each faces this same check when it is.
+ * Approval runs `planApproval` again inside a transaction holding the employee's row lock —
+ * the entitlement or the Earned Leave balance may have changed since the dialog was opened
+ * — and writes the approval, the new dates and the debit of the paid days together.
  *
  * Both outcomes are guarded `WHERE status = 'pending'`, so two deciders cannot both win;
  * the loser is told the request has already been decided.
@@ -690,6 +901,7 @@ export async function decideLeave(
   decision: 'approve' | 'reject',
   reviewer: Reviewer,
   note: string | null,
+  changes: ApprovalChanges = {},
 ): Promise<LeaveRequest> {
   const current = await findRequestRow(id);
   if (!current) throw notFound('Leave request not found.');
@@ -701,35 +913,31 @@ export async function decideLeave(
       const row = await findRequestRow(id, connection);
       if (!row || row.status !== 'pending') throw badRequest('That request has already been decided.');
 
-      const type = await findLeaveType(row.leave_type_id, connection);
-      if (type?.isCompOff) {
-        /*
-         * The day worked must still have earned it: its attendance may have been corrected
-         * since. Its lapse is not re-checked — the request was raised in time, and the day
-         * off was checked to fall within the validity then.
-         */
-        const why = row.comp_off_earned_on
-          ? whyNotEarned(await workedOffDay(row.user_id, row.comp_off_earned_on))
-          : 'The request does not say which weekly off or holiday was worked.';
-        if (why) throw badRequest(`This cannot be approved. ${why}`);
-      } else if (type) {
-        const year = Number(row.start_date.slice(0, 4));
-        const [balance] = await computeBalances(row.user_id, year, [type], connection);
-        if (balance?.tracked && balance.entitled !== null) {
-          const days = roundDays(Number(row.days));
-          const left = roundDays(balance.entitled - balance.used);
-          if (roundDays(left - days) < 0) {
-            throw badRequest(
-              `Approving this would take ${row.employee_name} past their ${type.name} entitlement: ${dayCount(
-                Math.max(0, left),
-              )} left of ${dayCount(balance.entitled)}, and this request is ${dayCount(days)}.`,
-            );
-          }
-        }
+      const plan = await planApproval(connection, row, changes);
+      if (plan.problems.length > 0) {
+        throw new HttpError(400, plan.problems[0]!, { code: 'bad_request', details: { problems: plan.problems } });
       }
 
-      const moved = await markDecision(connection, id, 'approved', reviewer, note);
+      const moved = await markApproved(connection, id, reviewer, note, {
+        dates: plan.datesChanged
+          ? { startDate: plan.startDate, endDate: plan.endDate, halfDay: plan.halfDay, days: plan.days }
+          : null,
+        pay: plan.pay,
+      });
       if (!moved) throw badRequest('That request has already been decided.');
+
+      if (plan.type?.monthlyAccrual && plan.pay && plan.pay.paidDays > 0) {
+        await insertLedgerEntry(connection, {
+          userId: row.user_id,
+          leaveTypeId: plan.type.id,
+          entryDate: companyToday(),
+          kind: 'debit',
+          days: -plan.pay.paidDays,
+          leaveRequestId: id,
+          note: `Leave ${humanRange(plan.startDate, plan.endDate)}${halfLabel(plan.halfDay)}`,
+          createdByName: reviewer.name,
+        });
+      }
     });
   } else {
     const moved = await markDecision(null, id, 'rejected', reviewer, note);
@@ -737,9 +945,23 @@ export async function decideLeave(
   }
 
   const after = (await findRequestRow(id))!;
-  const range = `${humanRange(after.start_date, after.end_date)}${halfLabel(after.half_day)}${earnedLabel(
-    after.comp_off_earned_on,
-  )}`;
+  const decided = toLeaveRequest(after);
+  const asked = decided.requested ?? decided;
+  const range = (start: string, end: string, half: HalfDay) =>
+    `${humanRange(start, end)}${halfLabel(half)}${earnedLabel(after.comp_off_earned_on)}`;
+
+  // Told what was approved when it differs from what was asked, and which days are unpaid.
+  const approvedBody = (): string => {
+    let body = `Your request for ${range(asked.startDate, asked.endDate, asked.halfDay)} was approved`;
+    if (decided.requested) body += ` for ${range(decided.startDate, decided.endDate, decided.halfDay)}`;
+    body += note ? `: ${note}` : '.';
+    if (decided.unpaidDays && decided.unpaidDays > 0) {
+      body += ` ${dayCount(decided.unpaidDays)} of it ${decided.unpaidDays === 1 ? 'is' : 'are'} unpaid (loss of pay)${
+        decided.unpaidFrom ? `, from ${humanDate(decided.unpaidFrom)}` : ''
+      }.`;
+    }
+    return body;
+  };
 
   await notifyHr({
     userIds: [after.user_id],
@@ -747,8 +969,10 @@ export async function decideLeave(
     title: decision === 'approve' ? `${after.type_name} approved` : `${after.type_name} not approved`,
     body:
       decision === 'approve'
-        ? `Your request for ${range} was approved${note ? `: ${note}` : '.'}`
-        : `Your request for ${range} was not approved${note ? `: ${note}` : '.'}`,
+        ? approvedBody()
+        : `Your request for ${range(after.start_date, after.end_date, after.half_day)} was not approved${
+            note ? `: ${note}` : '.'
+          }`,
     entityType: 'leave_request',
     entityId: id,
   });
@@ -757,9 +981,12 @@ export async function decideLeave(
     id,
     userId: after.user_id,
     reviewerType: reviewer.type,
+    paidDays: decided.paidDays,
+    unpaidDays: decided.unpaidDays,
+    datesChanged: decided.requested !== null,
   });
 
-  return toLeaveRequest(after);
+  return decided;
 }
 
 /** The raw row, for callers (team routes) that need the owner before deciding. */

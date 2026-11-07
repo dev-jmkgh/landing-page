@@ -1,4 +1,4 @@
-import type { ApiResponse, Client, E2EContext, Json } from './context';
+import type { ApiResponse, E2EContext, Json } from './context';
 
 /**
  * hrLeave — leave types, balances, applying, team and admin decisions, cancelling,
@@ -36,8 +36,12 @@ export async function run(ctx: E2EContext): Promise<void> {
     return Number(rows[0]?.c ?? 0);
   }
 
-  async function balanceOf(client: Client, typeId: number, year: number): Promise<Json | undefined> {
-    const response = await client.get(`/hr/leave/balances?year=${year}`);
+  /*
+   * Balances are the admin portal's to see (migration 039): the employee's app gets an
+   * empty list. Every balance check here reads the admin view of the employee.
+   */
+  async function balanceOf(person: { id: number }, typeId: number, year: number): Promise<Json | undefined> {
+    const response = await admin.get(`/admin/hr/leave-allocations?userId=${person.id}&year=${year}`);
     return items(response).find((balance) => balance.leaveType?.id === typeId);
   }
 
@@ -228,13 +232,20 @@ export async function run(ctx: E2EContext): Promise<void> {
   const wfhTypeId = Number(items(types).find((type) => type.code === 'WFH')?.id ?? 0);
   check('the seeded work-from-home type is available', wfhTypeId > 0, items(types).map((type) => type.code));
 
-  const fresh = await balanceOf(emp.client, casualId, year);
+  const ownBalances = await emp.client.get(`/hr/leave/balances?year=${year}`);
+  check(
+    'the employee is sent no balances at all',
+    ownBalances.status === 200 && Array.isArray(ownBalances.json?.items) && items(ownBalances).length === 0,
+    ownBalances.json,
+  );
+
+  const fresh = await balanceOf(emp, casualId, year);
   check(
     'a tracked type shows its quota as the balance',
     fresh?.tracked === true && fresh?.entitled === 3 && fresh?.used === 0 && fresh?.pending === 0 && fresh?.available === 3,
     fresh,
   );
-  const untrackedBalance = await balanceOf(emp.client, untrackedId, year);
+  const untrackedBalance = await balanceOf(emp, untrackedId, year);
   check(
     'an untracked type has NO balance — null, not zero',
     untrackedBalance?.tracked === false && untrackedBalance?.entitled === null && untrackedBalance?.available === null,
@@ -255,11 +266,12 @@ export async function run(ctx: E2EContext): Promise<void> {
     excluded,
   );
   check(
-    'and reports the shortfall instead of refusing',
+    'and reports the shortfall instead of refusing, without naming the balance',
     weekPreview.status === 200 &&
-      weekPreview.json?.balanceAfter === -2 &&
+      weekPreview.json?.balanceAfter === null &&
       Array.isArray(weekPreview.json?.problems) &&
-      (weekPreview.json.problems as string[]).some((p) => p.includes('3 days')),
+      (weekPreview.json.problems as string[]).some((p) => p.includes('more E2E Casual than you have left')) &&
+      !(weekPreview.json.problems as string[]).some((p) => /\d+ days?/.test(p) && p.includes('left')),
     weekPreview.json,
   );
 
@@ -267,8 +279,8 @@ export async function run(ctx: E2EContext): Promise<void> {
     `/hr/leave/preview?leaveTypeId=${casualId}&startDate=${mon1}&endDate=${tue1}`,
   );
   check(
-    'a two-day preview leaves one day and no problems',
-    okPreview.json?.days === 2 && okPreview.json?.balanceAfter === 1 && (okPreview.json?.problems as unknown[])?.length === 0,
+    'a two-day preview has no problems, and no balance for the employee',
+    okPreview.json?.days === 2 && okPreview.json?.balanceAfter === null && (okPreview.json?.problems as unknown[])?.length === 0,
     okPreview.json,
   );
 
@@ -344,8 +356,8 @@ export async function run(ctx: E2EContext): Promise<void> {
     clientKey: clientKey(),
   });
   check(
-    'an application beyond the balance is refused with what is left',
-    exhausted.status === 400 && String(exhausted.json?.message).includes('1 day of E2E Casual left'),
+    'an application beyond the balance is refused, without the number',
+    exhausted.status === 400 && String(exhausted.json?.message).includes('more E2E Casual than you have left'),
     exhausted.json,
   );
 
@@ -460,7 +472,7 @@ export async function run(ctx: E2EContext): Promise<void> {
   });
   check('an impossible date is a validation error', notADate.status === 422, notADate.json);
 
-  const afterApplying = await balanceOf(emp.client, casualId, year);
+  const afterApplying = await balanceOf(emp, casualId, year);
   check(
     'pending requests count against what is available',
     afterApplying?.used === 0 && afterApplying?.pending === 3 && afterApplying?.available === 0,
@@ -492,8 +504,8 @@ export async function run(ctx: E2EContext): Promise<void> {
 
   const counts = await manager.client.get('/hr/team/approvals/count');
   check(
-    'the approval count is the team pending work',
-    counts.json?.leave === 3 && counts.json?.regularisations === 0,
+    'the approval count leaves out leave, which HR decides',
+    counts.json?.leave === 0 && counts.json?.regularisations === 0,
     counts.json,
   );
 
@@ -515,20 +527,32 @@ export async function run(ctx: E2EContext): Promise<void> {
   const otherApproves = await otherManager.client.post(`/hr/team/leave-requests/${firstId}/approve`, {});
   check("a request from another team is 404 to a manager", otherApproves.status === 404, otherApproves.json);
 
-  /* ------------------------------------------------------------------ manager decides */
+  /* ------------------------------------------------------------------ HR decides leave */
 
-  const approved = await manager.client.post(`/hr/team/leave-requests/${firstId}/approve`, { note: 'Enjoy' });
-  check('the manager approves it', approved.status === 200 && approved.json?.request?.status === 'approved', approved.json);
+  const managerApproves = await manager.client.post(`/hr/team/leave-requests/${firstId}/approve`, { note: 'Enjoy' });
   check(
-    'recorded as a manager decision with their name',
-    approved.json?.request?.reviewerType === 'manager' && approved.json?.request?.reviewerName === 'Lena Manager',
+    "the manager cannot decide their team's leave — HR does",
+    managerApproves.status === 403 && String(managerApproves.json?.message).includes('decided by HR'),
+    managerApproves.json,
+  );
+  const managerRejects = await manager.client.post(`/hr/team/leave-requests/${firstId}/reject`, {});
+  check('nor reject it', managerRejects.status === 403, managerRejects.json);
+
+  const approved = await admin.post(`/admin/hr/leave-requests/${firstId}/approve`, { note: 'Enjoy' });
+  check('the admin approves it', approved.status === 200 && approved.json?.request?.status === 'approved', approved.json);
+  check(
+    'recorded as an admin decision, as asked, with no pay split for a quota type',
+    approved.json?.request?.reviewerType === 'admin' &&
+      approved.json?.request?.requested === null &&
+      approved.json?.request?.paidDays === null &&
+      approved.json?.request?.unpaidDays === null,
     approved.json?.request,
   );
 
-  const approveTwice = await manager.client.post(`/hr/team/leave-requests/${firstId}/approve`, {});
+  const approveTwice = await admin.post(`/admin/hr/leave-requests/${firstId}/approve`, {});
   check('approving twice is refused', approveTwice.status === 400, approveTwice.json);
 
-  const afterApproval = await balanceOf(emp.client, casualId, year);
+  const afterApproval = await balanceOf(emp, casualId, year);
   check(
     'the balance moves from pending to used',
     afterApproval?.used === 2 && afterApproval?.pending === 1 && afterApproval?.available === 0,
@@ -542,10 +566,10 @@ export async function run(ctx: E2EContext): Promise<void> {
     items(inbox).map((n) => `${n.kind}:${n.entityId}`),
   );
   check(
-    'the manager decision is audited as an HR app action',
+    'the decision is audited once',
     (await scalar(
       "SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'hr_leave_approved' AND entity_type = 'hr_leave_request'" +
-        " AND entity_id = ? AND actor_label LIKE 'HR app:%'",
+        ' AND entity_id = ?',
       [firstId],
     )) === 1,
   );
@@ -564,11 +588,13 @@ export async function run(ctx: E2EContext): Promise<void> {
   const selfApprove = await manager.client.post(`/hr/team/leave-requests/${ownId}/approve`, {});
   check('but cannot approve it themselves', selfApprove.status === 403, selfApprove.json);
 
-  const adminApprovesManager = await hrAdmin.client.post(`/hr/team/leave-requests/${ownId}/approve`, {});
+  const hrAdminApproves = await hrAdmin.client.post(`/hr/team/leave-requests/${ownId}/approve`, {});
+  check("an hr_admin in the app cannot decide leave either", hrAdminApproves.status === 403, hrAdminApproves.json);
+  const portalApprovesManager = await admin.post(`/admin/hr/leave-requests/${ownId}/approve`, {});
   check(
-    "an hr_admin's team is everybody else, so they can decide it",
-    adminApprovesManager.status === 200 && adminApprovesManager.json?.request?.status === 'approved',
-    adminApprovesManager.json,
+    "the admin portal decides the manager's own leave",
+    portalApprovesManager.status === 200 && portalApprovesManager.json?.request?.status === 'approved',
+    portalApprovesManager.json,
   );
 
   /* --- another team's request --- */
@@ -588,10 +614,12 @@ export async function run(ctx: E2EContext): Promise<void> {
   const ownManagerRejects = await otherManager.client.post(`/hr/team/leave-requests/${outsiderId}/reject`, {
     note: 'Team is short that day',
   });
+  check('their own manager sees it but cannot reject it', ownManagerRejects.status === 403, ownManagerRejects.json);
+  const portalRejects = await admin.post(`/admin/hr/leave-requests/${outsiderId}/reject`, { note: 'Team is short that day' });
   check(
-    'their own manager can reject it',
-    ownManagerRejects.status === 200 && ownManagerRejects.json?.request?.status === 'rejected',
-    ownManagerRejects.json,
+    'the admin portal rejects it',
+    portalRejects.status === 200 && portalRejects.json?.request?.status === 'rejected',
+    portalRejects.json,
   );
 
   /* ------------------------------------------------------------------ admin path */
@@ -681,7 +709,7 @@ export async function run(ctx: E2EContext): Promise<void> {
     adminApproves.json,
   );
 
-  const afterAdmin = await balanceOf(emp.client, casualId, year);
+  const afterAdmin = await balanceOf(emp, casualId, year);
   check(
     'the balance reflects both decisions',
     afterAdmin?.used === 2.5 && afterAdmin?.pending === 0 && afterAdmin?.available === 0.5,
@@ -738,7 +766,7 @@ export async function run(ctx: E2EContext): Promise<void> {
       [manager.id, firstId],
     )) === 1,
   );
-  const afterCancel = await balanceOf(emp.client, casualId, year);
+  const afterCancel = await balanceOf(emp, casualId, year);
   check('the days go back to the balance', afterCancel?.used === 0.5 && afterCancel?.available === 2.5, afterCancel);
 
   const cancelTwice = await emp.client.post(`/hr/leave/requests/${firstId}/cancel`);
