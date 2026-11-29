@@ -1,9 +1,12 @@
 'use client';
 
 import { useEffect, useState, type ReactNode } from 'react';
-import { AdminNav, type AdminArea } from '@/components/admin/AdminNav';
+import { AdminNav, AREA_APP, canOpenArea, canOpenSection, type AdminArea } from '@/components/admin/AdminNav';
+import { AppLauncher } from '@/components/admin/AppLauncher';
 import { DialogProvider } from '@/components/admin/ConfirmDialog';
 import { GlobalLoadingBar } from '@/components/admin/Loader';
+import { recordVisit } from '@/components/admin/home/usage';
+import { useAdminAccess } from '@/components/admin/useAdminSession';
 import { Icon } from '@/components/ui/Icon';
 import { assetPath } from '@/lib/paths';
 
@@ -35,6 +38,19 @@ export function AdminShell({
   children: ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const access = useAdminAccess();
+
+  /*
+   * An area the person may not open (an old bookmark, a tab left open after access was
+   * switched off) shows why instead of its screens. The server refuses its requests
+   * anyway; this only saves them a page of errors.
+   */
+  const blocked = !canOpenArea(area, access) || !canOpenSection(area, activeKey, access);
+
+  // Home's "Frequently used": each page the person actually opens, counted in this browser.
+  useEffect(() => {
+    if (area !== 'home' && access && !blocked) recordVisit(area, activeKey);
+  }, [area, activeKey, access, blocked]);
 
   /*
    * Escape closes the drawer.
@@ -59,7 +75,8 @@ export function AdminShell({
       instead of the browser's confirm() and prompt(). See ConfirmDialog.tsx.
     */
     <DialogProvider>
-      <div className="admin-layout">
+      {/* `data-area` gives each application its own colour (pages.css, "Colour per app"). */}
+      <div className="admin-layout" data-area={area}>
         {/*
           One request bar for every admin screen, driven by the API transport itself, so a
           panel cannot forget to show that it is waiting. See components/admin/Loader.tsx.
@@ -89,7 +106,6 @@ export function AdminShell({
               decoding="async"
               fetchPriority="high"
             />
-            <p className="admin-side__product">Admin</p>
           </div>
 
           <AdminNav
@@ -135,12 +151,38 @@ export function AdminShell({
               <Icon name="menu" size={20} />
             </button>
 
-            <h1 className="admin-topbar__title">{title}</h1>
+            <h1 className="admin-topbar__title">{blocked ? 'No access' : title}</h1>
 
-            {actions ? <div className="admin-topbar__actions">{actions}</div> : null}
+            {actions && !blocked ? <div className="admin-topbar__actions">{actions}</div> : null}
+
+            {access ? (
+              <AppLauncher
+                apps={access.apps}
+                current={area === 'me' ? 'me' : AREA_APP[area]}
+                myHr={canOpenArea('me', access)}
+              />
+            ) : null}
           </header>
 
-          <div className="admin-layout__content">{children}</div>
+          <div className="admin-layout__content">
+            {blocked ? (
+              <div className="table-wrap">
+                <div className="empty-state">
+                  <span className="empty-state__icon" aria-hidden="true">
+                    <Icon name="shield" size={24} />
+                  </span>
+                  <p style={{ fontWeight: 600, color: 'var(--ink-700)' }}>You do not have access to this</p>
+                  <p>
+                    {access && (access.apps.length > 0 || canOpenArea('me', access))
+                      ? 'Open one of your apps from the apps button at the top right, or ask an administrator for access.'
+                      : 'Ask an administrator for access.'}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              children
+            )}
+          </div>
         </div>
       </div>
     </DialogProvider>

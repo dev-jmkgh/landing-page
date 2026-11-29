@@ -1,3 +1,4 @@
+import { can, type PermissionSet } from '../accounts/rbac.service';
 import type { EmployeeRole } from './shared.schema';
 
 /**
@@ -11,9 +12,23 @@ export type Actor = {
   id: number;
   name: string;
   email: string;
+  /** The base level (migration 043): what the phone app reads. Permissions decide. */
   role: EmployeeRole;
   /** Which credential proved this identity. Recorded in the audit log. */
   via: 'cookie' | 'bearer';
+  /** The JMK account behind it (migration 040), when known. Recorded in the audit log. */
+  accountId?: number | null;
+  /**
+   * Which profile `id` belongs to. 'telecalling' (a `telecaller_users` id) everywhere but on
+   * the HR office pages of the website, where someone with no telecalling profile acts as
+   * their HR profile (`hr`, an `hr_users` id) — phase 7 of docs/unified-platform.md.
+   */
+  profile?: 'telecalling' | 'hr';
+  /**
+   * The account's Telecalling permissions, loaded by `requireActor`. An actor built
+   * anywhere else has none loaded, and `can` falls back to today's ladder for its role.
+   */
+  permissions?: PermissionSet;
 };
 
 /**
@@ -52,7 +67,7 @@ export function hasRole(actor: Actor, minimum: EmployeeRole): boolean {
 export type OwnershipScope = number | null;
 
 export function ownershipScope(actor: Actor): OwnershipScope {
-  return hasRole(actor, 'supervisor') ? null : actor.id;
+  return can(actor, 'telecalling.leads.view_all') ? null : actor.id;
 }
 
 /**
@@ -63,7 +78,7 @@ export function ownershipScope(actor: Actor): OwnershipScope {
  * question is whether to allow the change.
  */
 export function canActOnOwner(actor: Actor, ownerId: number | null): boolean {
-  if (hasRole(actor, 'supervisor')) return true;
+  if (can(actor, 'telecalling.leads.view_all')) return true;
   return ownerId !== null && ownerId === actor.id;
 }
 

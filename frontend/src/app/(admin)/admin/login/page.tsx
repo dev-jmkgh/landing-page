@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { AdminLoginScreen } from '@/components/admin/AdminLoginScreen';
 
 export const metadata: Metadata = {
-  title: 'Admin sign in',
+  title: 'Sign in',
   // Restricted area. A leaked admin URL must never reach a search index.
   robots: { index: false, follow: false, nocache: true },
 };

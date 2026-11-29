@@ -7,13 +7,15 @@ import { ApiError } from '@/lib/api';
 import { formatDate, todayIso } from '@/lib/telecalling';
 import { describeWeekdays, peopleApi, type HrSettings, type Weekday } from '@/lib/hr';
 import { CYCLE_START_DAYS, cycleExample, cycleSpan, ordinal } from '@/lib/hrPayroll';
+import { formatAllowance, parseAllowance } from '@/lib/hrPermission';
 import { DateField, EnumSelect } from './fields';
 import { classifyWriteError, isAbort } from './shared';
 import { WeekdayPicker } from './WeekdayPicker';
 
 /**
  * Company-wide HR policy: when attendance tracking began, the weekly off for people with
- * no shift, the pay cycle, and how long compensatory leave stays usable.
+ * no shift, the pay cycle, how long compensatory leave stays usable, and how many hours of
+ * permission (time off within a working day) each employee may take in a month.
  *
  * The first two change how EVERY day is classified — past days included — wherever days
  * are counted: the register, calendars, reports, and any payroll calculated afterwards.
@@ -38,6 +40,7 @@ export function HrSettingsCard({ onUnauthorized }: { onUnauthorized: () => void 
   const [weeklyOff, setWeeklyOff] = useState<Weekday[]>([]);
   const [cycleDay, setCycleDay] = useState('1');
   const [compOffDays, setCompOffDays] = useState('30');
+  const [permissionText, setPermissionText] = useState('4h');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -53,11 +56,19 @@ export function HrSettingsCard({ onUnauthorized }: { onUnauthorized: () => void 
     const cycle = Number.isInteger(next.payrollCycleStartDay) ? next.payrollCycleStartDay : 1;
     // Likewise compensatory leave's validity: 30 days until it is set.
     const validity = Number.isInteger(next.compOffValidityDays) ? next.compOffValidityDays : 30;
-    setSettings({ ...next, payrollCycleStartDay: cycle, compOffValidityDays: validity });
+    // And Permission's monthly allowance: 4 hours until it is set.
+    const permission = Number.isInteger(next.permissionMinutesPerMonth) ? next.permissionMinutesPerMonth : 240;
+    setSettings({
+      ...next,
+      payrollCycleStartDay: cycle,
+      compOffValidityDays: validity,
+      permissionMinutesPerMonth: permission,
+    });
     setTrackedFrom(next.attendanceTrackedFrom ?? '');
     setWeeklyOff(next.defaultWeeklyOff);
     setCycleDay(String(cycle));
     setCompOffDays(String(validity));
+    setPermissionText(formatAllowance(permission));
   }, []);
 
   const load = useCallback(
@@ -85,7 +96,10 @@ export function HrSettingsCard({ onUnauthorized }: { onUnauthorized: () => void 
     settings !== null && describeWeekdays(weeklyOff) !== describeWeekdays(settings.defaultWeeklyOff);
   const cycleChanged = settings !== null && Number(cycleDay) !== settings.payrollCycleStartDay;
   const compOffChanged = settings !== null && compOffDays.trim() !== String(settings.compOffValidityDays);
-  const dirty = trackedChanged || weeklyChanged || cycleChanged || compOffChanged;
+  const permissionMinutes = parseAllowance(permissionText);
+  // Unreadable text counts as a change, so Save stays on and says what is wrong.
+  const permissionChanged = settings !== null && permissionMinutes !== settings.permissionMinutesPerMonth;
+  const dirty = trackedChanged || weeklyChanged || cycleChanged || compOffChanged || permissionChanged;
 
   const save = async () => {
     setError(null);
@@ -94,8 +108,15 @@ export function HrSettingsCard({ onUnauthorized }: { onUnauthorized: () => void 
     if (!dirty) return;
 
     const validity = Number(compOffDays.trim());
+    const problems: Record<string, string> = {};
     if (compOffChanged && !(Number.isInteger(validity) && validity >= 1 && validity <= 365)) {
-      setFieldErrors({ compOffValidityDays: 'Use a whole number of days from 1 to 365.' });
+      problems.compOffValidityDays = 'Use a whole number of days from 1 to 365.';
+    }
+    if (permissionChanged && permissionMinutes === null) {
+      problems.permissionMinutesPerMonth = 'Use hours and minutes from 0h to 40h, e.g. 4h or 3h 30m.';
+    }
+    if (Object.keys(problems).length > 0) {
+      setFieldErrors(problems);
       return;
     }
 
@@ -104,6 +125,7 @@ export function HrSettingsCard({ onUnauthorized }: { onUnauthorized: () => void 
     if (weeklyChanged) patch.defaultWeeklyOff = weeklyOff;
     if (cycleChanged) patch.payrollCycleStartDay = Number(cycleDay);
     if (compOffChanged) patch.compOffValidityDays = validity;
+    if (permissionChanged && permissionMinutes !== null) patch.permissionMinutesPerMonth = permissionMinutes;
 
     setSaving(true);
     try {
@@ -195,6 +217,19 @@ export function HrSettingsCard({ onUnauthorized }: { onUnauthorized: () => void 
               hint="Counted from the weekly off or holiday worked. A worked day older than this can no longer be used."
               onChange={setCompOffDays}
             />
+
+            <TextField
+              label="Permission each employee may take a month"
+              name="hr-permission-allowance"
+              value={permissionText}
+              error={fieldErrors.permissionMinutesPerMonth}
+              maxLength={12}
+              autoComplete="off"
+              hint={`Hours off within a working day, approved and waiting together — e.g. 4h or 3h 30m, up to 40h. 0h switches Permission off.${
+                permissionMinutes !== null && permissionChanged ? ` Will be saved as ${formatAllowance(permissionMinutes)}.` : ''
+              }`}
+              onChange={setPermissionText}
+            />
           </div>
 
           <p className="tc-dialog__note">
@@ -205,7 +240,12 @@ export function HrSettingsCard({ onUnauthorized }: { onUnauthorized: () => void 
             {' · '}default weekly off {describeWeekdays(settings.defaultWeeklyOff)}
             {' · '}pay periods {settings.payrollCycleStartDay <= 1 ? 'follow' : 'run from'}{' '}
             {cycleSpan(settings.payrollCycleStartDay)}
-            {' · '}compensatory leave within {settings.compOffValidityDays} days. Tracking and weekly-off changes apply to
+            {' · '}compensatory leave within {settings.compOffValidityDays} days
+            {' · '}
+            {settings.permissionMinutesPerMonth > 0
+              ? `permission up to ${formatAllowance(settings.permissionMinutesPerMonth)} a month`
+              : 'permission switched off'}
+            . Tracking and weekly-off changes apply to
             past days as well as future ones — in the register, calendars, reports and any payroll
             calculated afterwards. A new pay cycle applies only to pay periods opened afterwards.
             Approved payroll does not change.

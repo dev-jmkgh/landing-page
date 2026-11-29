@@ -368,5 +368,8 @@ export type Regularisation = {
   reviewNote: string | null;
   /** Who decided — an administrator or the employee's manager. */
   reviewerName: string | null;
+  /** 'on_behalf' when HR raised it for the employee (migration 044), with who did. */
+  createdVia: 'self' | 'on_behalf';
+  createdByName: string | null;
   createdAt: string;
 };

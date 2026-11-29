@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { requireActor, requireRole } from '../../../middleware/actor';
+import { requireActor } from '../../../middleware/actor';
 import { asyncHandler } from '../../../middleware/errorHandler';
 import { validateQuery } from '../../../middleware/validate';
 import { badRequest } from '../../../utils/httpError';
@@ -29,6 +29,7 @@ import {
   resolveRange,
   type EmployeeScope,
 } from './reports.service';
+import { holds, requestPermissions, requirePermission } from '../../accounts/rbac.service';
 
 /**
  * HR dashboard, reports, exports and the HR audit trail — admin portal, mounted at `/api/admin/hr`.
@@ -129,7 +130,7 @@ async function auditExport(request: Request, report: string, meta: Record<string
 
 hrReportsAdminRouter.get(
   '/dashboard',
-  requireRole('supervisor'),
+  requirePermission('hrm.dashboard.view'),
   validateQuery(dashboardQuerySchema),
   asyncHandler(async (request, response) => {
     const { date } = response.locals.query as z.infer<typeof dashboardQuerySchema>;
@@ -137,8 +138,8 @@ hrReportsAdminRouter.get(
 
     const dashboard = await adminDashboard({
       date,
-      // Salary totals are admin-only, like every payroll read. A supervisor gets null.
-      includePayroll: request.actor!.role === 'admin',
+      // Salary totals need `hrm.payroll.view`, like every payroll read; without it, null.
+      includePayroll: holds(await requestPermissions(request, 'hrm'), 'hrm.payroll.view'),
     });
     response.json({ success: true, ...dashboard });
   }),
@@ -150,7 +151,7 @@ hrReportsAdminRouter.get(
 
 hrReportsAdminRouter.get(
   '/reports/attendance',
-  requireRole('supervisor'),
+  requirePermission('hrm.reports.view'),
   validateQuery(attendanceQuerySchema),
   asyncHandler(async (request, response) => {
     const filters = response.locals.query as AttendanceQuery;
@@ -172,7 +173,7 @@ hrReportsAdminRouter.get(
 
 hrReportsAdminRouter.get(
   '/reports/attendance/daily',
-  requireRole('supervisor'),
+  requirePermission('hrm.reports.view'),
   validateQuery(attendanceQuerySchema),
   asyncHandler(async (request, response) => {
     const filters = response.locals.query as AttendanceQuery;
@@ -200,7 +201,7 @@ hrReportsAdminRouter.get(
 
 hrReportsAdminRouter.get(
   '/reports/leave',
-  requireRole('supervisor'),
+  requirePermission('hrm.reports.view'),
   validateQuery(leaveQuerySchema),
   asyncHandler(async (request, response) => {
     const filters = response.locals.query as LeaveQuery;
@@ -226,7 +227,7 @@ hrReportsAdminRouter.get(
 
 hrReportsAdminRouter.get(
   '/reports/employees',
-  requireRole('supervisor'),
+  requirePermission('hrm.reports.view'),
   validateQuery(employeesQuerySchema),
   asyncHandler(async (request, response) => {
     const filters = response.locals.query as EmployeesQuery;
@@ -259,7 +260,7 @@ hrReportsAdminRouter.get(
 
 hrReportsAdminRouter.get(
   '/reports/payroll',
-  requireRole('admin'),
+  requirePermission('hrm.reports.payroll'),
   validateQuery(payrollQuerySchema),
   asyncHandler(async (request, response) => {
     const filters = response.locals.query as z.infer<typeof payrollQuerySchema>;
@@ -287,7 +288,7 @@ hrReportsAdminRouter.get(
 
 hrReportsAdminRouter.get(
   '/audit',
-  requireRole('admin'),
+  requirePermission('hrm.audit.view'),
   validateQuery(auditQuerySchema),
   asyncHandler(async (_request, response) => {
     const filters = response.locals.query as AuditQuery;

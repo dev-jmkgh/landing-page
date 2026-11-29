@@ -139,6 +139,12 @@ const schema = z.object({
   TELECALLING_REPORT_SCHEDULER: optionalSwitch,
   /** HR reminders and the missing-punch sweep. On by default only in production. */
   HR_SCHEDULER: optionalSwitch,
+  /**
+   * Whether this process watches the server's free disk space and emails the developer
+   * (SERVER_ALERT_EMAIL in config/constants.ts) when it runs low. On by default in
+   * production: a full disk stopped MySQL and took the API down.
+   */
+  DISK_WATCH: optionalSwitch,
 
   /**
    * The opening-range breakout bot (modules/stockbot): whether THIS process runs its
@@ -282,6 +288,8 @@ const schema = z.object({
   SIGNUP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
   FORM_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+  /** Forgotten-password requests and code entries, per IP per window (each counted apart). */
+  PASSWORD_RESET_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
 
   LOG_LEVEL: z.enum(['error', 'warn', 'info', 'debug']).default('info'),
 });
@@ -552,6 +560,11 @@ export const config = {
     schedulerEnabled: raw.HR_SCHEDULER ?? isProduction,
   },
 
+  /** The free-disk-space alarm (`services/diskWatch.ts`). Emails SERVER_ALERT_EMAIL (config/constants.ts). */
+  diskWatch: {
+    enabled: raw.DISK_WATCH ?? isProduction,
+  },
+
   telecallingReport: {
     schedulerEnabled: raw.TELECALLING_REPORT_SCHEDULER ?? isProduction,
     recipients: adminEmails,
@@ -631,6 +644,7 @@ export const config = {
     signupMax: raw.SIGNUP_RATE_LIMIT_MAX,
     formMax: raw.FORM_RATE_LIMIT_MAX,
     loginMax: raw.LOGIN_RATE_LIMIT_MAX,
+    passwordResetMax: raw.PASSWORD_RESET_RATE_LIMIT_MAX,
   },
 } as const;
 

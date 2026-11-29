@@ -1,16 +1,21 @@
 import crypto from 'node:crypto';
-import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import type { PoolConnection } from 'mysql2/promise';
 import { config } from '../../../config/env';
-import { execute, queryOne, type ResultSetHeader, type RowDataPacket } from '../../../db/pool';
+import { execute, queryOne, withTransaction, type ResultSetHeader, type RowDataPacket } from '../../../db/pool';
 import { HttpError } from '../../../utils/httpError';
 import { describeError, logger } from '../../../utils/logger';
+import { claimAccountForSignup, recordAccountSignIn, verifyAccountPassword } from '../../accounts/account.service';
+import { GATE_MESSAGES, gateProfile, sessionClaims } from '../../accounts/access.service';
 import type { Actor } from '../actor';
 import type { DevicePlatform, EmployeeRole } from '../shared.schema';
 
 /**
  * Authentication for the mobile app.
+ *
+ * The email and password belong to the person's JMK ACCOUNT (migration 040), shared with
+ * every JMK app they use; `telecaller_users` is their telecalling profile and decides
+ * whether they may use this app. The token is this app's own (audience `jmk-mobile`).
  *
  * The admin web app's cookie session is the wrong primitive here: React Native has no
  * cookie jar worth relying on, and a long-lived httpOnly cookie cannot be rotated
@@ -26,13 +31,6 @@ import type { DevicePlatform, EmployeeRole } from '../shared.schema';
  * holds a password.
  */
 
-/** Same reasoning as the admin service: a wrong email must cost the same as a wrong password. */
-const DUMMY_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEe.9F7d1Y2vgPQ5DR/gPCk6iiCV8AqOb1S';
-
-/** Matches the cost used by employee.service, so an admin-created and a self-registered
- *  account verify in comparable time. */
-const BCRYPT_COST = 12;
-
 const ACCESS_AUDIENCE = 'jmk-mobile';
 const ISSUER = 'jmk-api';
 
@@ -40,7 +38,6 @@ interface EmployeeAuthRow extends RowDataPacket {
   id: number;
   name: string;
   email: string;
-  password_hash: string;
   role: EmployeeRole;
   is_active: number;
   approval_status: 'pending' | 'approved' | 'rejected';
@@ -54,6 +51,8 @@ export type MobileAccessPayload = {
   role: EmployeeRole;
   name: string;
   email: string;
+  acc?: number;
+  sv?: number;
 };
 
 export type MobileSession = {
@@ -113,28 +112,29 @@ export type SignInResult =
  *
  * A wrong password against a pending, rejected or deactivated account is
  * indistinguishable from a wrong password against an approved one, and from an email
- * with no account at all — the DUMMY_HASH comparison keeps the timing comparable too.
+ * with no account at all — `verifyAccountPassword` runs one bcrypt comparison either
+ * way, so the timing is comparable too.
  */
 export async function authenticateEmployee(
   emailInput: string,
   password: string,
 ): Promise<SignInResult> {
-  const email = emailInput.trim().toLowerCase();
+  // The account's password first (one bcrypt comparison whether or not it exists), then
+  // its telecalling profile.
+  const account = await verifyAccountPassword(emailInput, password);
+  const row = account
+    ? await queryOne<EmployeeAuthRow>(
+        `SELECT id, name, email, role, is_active, approval_status,
+                rejection_reason, email_verified_at
+           FROM telecaller_users
+          WHERE account_id = ?
+          LIMIT 1`,
+        [account.id],
+      )
+    : null;
 
-  const row = await queryOne<EmployeeAuthRow>(
-    `SELECT id, name, email, password_hash, role, is_active, approval_status,
-            rejection_reason, email_verified_at
-       FROM telecaller_users
-      WHERE email = ?
-      LIMIT 1`,
-    [email],
-  );
-
-  const hash = row?.password_hash ?? DUMMY_HASH;
-  const passwordMatches = await bcrypt.compare(password, hash).catch(() => false);
-
-  // No account, or the wrong password. One indistinguishable answer.
-  if (!row || !passwordMatches) return { ok: false, refusal: { reason: 'credentials' } };
+  // No account, the wrong password, or no telecalling profile. One indistinguishable answer.
+  if (!account || !row) return { ok: false, refusal: { reason: 'credentials' } };
 
   /*
    * Email verification is checked FIRST, ahead of approval state.
@@ -174,6 +174,7 @@ export async function authenticateEmployee(
   await execute('UPDATE telecaller_users SET last_login_at = NOW() WHERE id = ?', [row.id]).catch(
     (error) => logger.warn('Could not record last_login_at', describeError(error)),
   );
+  await recordAccountSignIn(account.id);
 
   return {
     ok: true,
@@ -215,7 +216,12 @@ export type RegistrationResult =
    * registration form. The same goes for a company number another applicant or employee
    * already holds: two people cannot register one SIM.
    */
-  | { ok: false; reason: 'email_taken' | 'company_phone_taken' };
+  | { ok: false; reason: 'email_taken' | 'company_phone_taken' }
+  /**
+   * The email already has a JMK account (they use another JMK app) and the password typed
+   * is not its password. Joining an account needs the password it already has.
+   */
+  | { ok: false; reason: 'account_password_mismatch' };
 
 /**
  * Registers a telecaller, pending approval.
@@ -235,22 +241,40 @@ export async function registerEmployee(
   input: RegistrationInput,
 ): Promise<RegistrationResult> {
   const email = input.email.trim().toLowerCase();
-  const passwordHash = await bcrypt.hash(input.password, BCRYPT_COST);
+
+  // A telecalling profile already on this email is "taken", whatever the password.
+  if (await emailIsTaken(email)) return { ok: false, reason: 'email_taken' };
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const employeeCode = await nextEmployeeCode();
 
     try {
-      const inserted = await execute(
-        `INSERT INTO telecaller_users
-           (employee_code, name, email, phone, company_phone, password_hash, role,
-            is_active, approval_status, registered_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'telecaller', 0, 'pending', NOW())`,
-        [employeeCode, input.name, email, input.phone, input.companyPhone, passwordHash],
-      );
+      const outcome = await withTransaction(async (connection) => {
+        const claim = await claimAccountForSignup(connection, {
+          email,
+          name: input.name,
+          password: input.password,
+        });
+        if (!claim.ok) return null;
 
-      logger.info('Employee self-registered, awaiting approval', { employeeCode, email });
-      return { ok: true, employeeCode, userId: inserted.insertId };
+        const [inserted] = await connection.execute<ResultSetHeader>(
+          `INSERT INTO telecaller_users
+             (account_id, employee_code, name, email, phone, company_phone, password_hash, role,
+              is_active, approval_status, registered_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'telecaller', 0, 'pending', NOW())`,
+          [claim.accountId, employeeCode, input.name, email, input.phone, input.companyPhone, claim.passwordHash],
+        );
+        return { userId: inserted.insertId, joined: !claim.created };
+      });
+
+      if (!outcome) return { ok: false, reason: 'account_password_mismatch' };
+
+      logger.info('Employee self-registered, awaiting approval', {
+        employeeCode,
+        email,
+        joinedExistingAccount: outcome.joined,
+      });
+      return { ok: true, employeeCode, userId: outcome.userId };
     } catch (error) {
       if (!isDuplicateKey(error)) throw error;
 
@@ -339,8 +363,14 @@ async function nextEmployeeCode(): Promise<string> {
 /* Tokens                                                                      */
 /* -------------------------------------------------------------------------- */
 
-function signAccessToken(actor: Actor): { token: string; expiresIn: number } {
+/**
+ * `acc` and `sv` — the account and its session version at minting (migration 042) — let
+ * every request check the account is switched on, still allowed the telecaller app, and
+ * not signed out everywhere since. `sub` stays the telecalling profile id.
+ */
+async function signAccessToken(actor: Actor): Promise<{ token: string; expiresIn: number }> {
   const expiresIn = config.mobileAuth.accessTtlMinutes * 60;
+  const claims = await sessionClaims('telecaller_users', actor.id);
 
   const token = jwt.sign(
     {
@@ -348,6 +378,7 @@ function signAccessToken(actor: Actor): { token: string; expiresIn: number } {
       role: actor.role,
       name: actor.name,
       email: actor.email,
+      ...(claims ?? {}),
     } satisfies MobileAccessPayload,
     config.admin.jwtSecret,
     { expiresIn, issuer: ISSUER, audience: ACCESS_AUDIENCE },
@@ -357,13 +388,13 @@ function signAccessToken(actor: Actor): { token: string; expiresIn: number } {
 }
 
 /**
- * Verifies an access token.
+ * Verifies an access token, returning its account claims alongside the actor.
  *
  * The audience check matters: an admin web session token is signed with the same secret,
  * and without it a cookie token lifted from a browser would be accepted as a mobile
  * Bearer token — bypassing CSRF protection on every admin route.
  */
-export function verifyAccessToken(token: string): Actor | null {
+export function verifyAccessTokenClaims(token: string): { actor: Actor; acc?: number; sv?: number } | null {
   try {
     const payload = jwt.verify(token, config.admin.jwtSecret, {
       issuer: ISSUER,
@@ -376,16 +407,32 @@ export function verifyAccessToken(token: string): Actor | null {
     if (!Number.isInteger(id) || id <= 0) return null;
     if (typeof payload.role !== 'string' || typeof payload.email !== 'string') return null;
 
-    return {
+    const actor: Actor = {
       id,
       name: typeof payload.name === 'string' ? payload.name : payload.email,
       email: payload.email,
       role: payload.role as EmployeeRole,
       via: 'bearer',
     };
+    return Number.isInteger(payload.acc) && Number.isInteger(payload.sv)
+      ? { actor, acc: Number(payload.acc), sv: Number(payload.sv) }
+      : { actor };
   } catch {
     return null;
   }
+}
+
+export function verifyAccessToken(token: string): Actor | null {
+  return verifyAccessTokenClaims(token)?.actor ?? null;
+}
+
+/**
+ * The account check a telecaller app session must pass to be minted or refreshed: the
+ * account switched on and allowed the telecaller app.
+ */
+async function telecallingGate(profileId: number): Promise<{ code: string; message: string } | null> {
+  const gate = await gateProfile('telecaller_users', profileId, 'telecalling');
+  return gate.ok ? null : GATE_MESSAGES[gate.reason];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -437,6 +484,10 @@ export async function createMobileSession(
           });
   }
 
+  // The account as a whole (migration 042): switched on, and allowed the telecaller app.
+  const refusal = await telecallingGate(actor.id);
+  if (refusal) throw new HttpError(403, refusal.message, { code: refusal.code });
+
   const refreshToken = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + config.mobileAuth.refreshTtlDays * 86_400_000);
 
@@ -454,7 +505,7 @@ export async function createMobileSession(
     ],
   );
 
-  const { token, expiresIn } = signAccessToken(actor);
+  const { token, expiresIn } = await signAccessToken(actor);
 
   return {
     accessToken: token,
@@ -518,6 +569,12 @@ export async function rotateMobileSession(
     return null;
   }
 
+  // Switched off, or the telecaller app taken away, since this device signed in.
+  if (await telecallingGate(row.user_id)) {
+    logger.warn('Mobile refresh rejected: account or app access switched off', { userId: row.user_id });
+    return null;
+  }
+
   const actor: Actor = {
     id: row.user_id,
     name: row.name,
@@ -542,7 +599,7 @@ export async function rotateMobileSession(
   // token against a row that no longer holds the hash we just wrote.
   if (result.affectedRows === 0) return null;
 
-  const { token, expiresIn } = signAccessToken(actor);
+  const { token, expiresIn } = await signAccessToken(actor);
 
   return {
     actor,

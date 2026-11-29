@@ -1745,20 +1745,23 @@
   color: var(--ink-900);
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
-  padding: var(--space-5) var(--space-3);
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-3) var(--space-4);
   /*
-   * Sticky, full height, and independently scrollable. With nine sections plus the
-   * signed-in footer this can exceed a short laptop viewport, and a sidebar that
-   * scrolls the page instead of itself loses the sign-out button off the bottom.
+   * Sticky and full height, with the logo pinned at the top and the signed-in footer at
+   * the bottom: only the navigation between them scrolls (`.admin-nav`). A sidebar that
+   * scrolled as a whole lost the sign-out button off the bottom of a short laptop screen,
+   * and the logo off the top.
    */
   position: sticky;
   top: 0;
   height: 100vh;
-  overflow-y: auto;
+  height: 100dvh;
+  overflow: hidden;
 }
 
 .admin-side__brand {
+  flex: none;
   display: grid;
   justify-items: start;
   gap: var(--space-1);
@@ -1779,19 +1782,19 @@
   height: auto;
 }
 
-.admin-side__product {
-  margin: 0.15rem 0 0;
-  font-size: var(--text-xl);
-  font-weight: 700;
-  color: var(--ink-900);
-  letter-spacing: -0.01em;
-}
-
+/* The part of the sidebar that scrolls, between the pinned logo and footer. */
 .admin-nav {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* Room inside the scroller for the links' focus outlines, which it would otherwise clip. */
+  margin-inline: -0.25rem;
+  padding: 0.25rem;
+  scrollbar-width: thin;
 }
 
 .admin-nav__group {
@@ -1827,6 +1830,46 @@
    * the sidebar read as one undifferentiated list of nine.
    */
   color: var(--ink-500);
+}
+
+/* A closed area's heading: the whole row opens it. */
+.admin-nav__toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding-block: 0.35rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.admin-nav__toggle:hover {
+  background-color: var(--surface-blue);
+  color: var(--ink-900);
+}
+
+.admin-nav__toggle:focus-visible {
+  outline: 2px solid var(--admin-brand);
+  outline-offset: 2px;
+}
+
+/* The count sits beside the title; the chevron takes the far end. */
+.admin-nav__toggle .admin-nav__count {
+  margin-inline-start: 0;
+  letter-spacing: 0;
+}
+
+.admin-nav__chevron {
+  margin-inline-start: auto;
+  transition: transform 0.15s ease;
+}
+
+.admin-nav__toggle[aria-expanded='false'] .admin-nav__chevron {
+  transform: rotate(-90deg);
 }
 
 .admin-nav__list {
@@ -1907,6 +1950,7 @@
 }
 
 .admin-side__foot {
+  flex: none;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1957,6 +2001,337 @@
 .admin-topbar__actions {
   display: flex;
   align-items: center;
+  gap: var(--space-2);
+}
+
+/*
+ * The app switcher (components/admin/AppLauncher.tsx): a grid button at the right of
+ * the title bar and a small panel of the person's JMK apps under it.
+ */
+.app-launcher {
+  position: relative;
+  flex: none;
+}
+
+.app-launcher__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background-color: #fff;
+  color: var(--ink-700);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.app-launcher__button:hover,
+.app-launcher__button[aria-expanded='true'] {
+  background-color: var(--surface-blue);
+  border-color: var(--admin-brand);
+  color: var(--admin-brand);
+}
+
+.app-launcher__panel {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 70;
+  width: min(20rem, calc(100vw - 2rem));
+  padding: var(--space-3);
+  background-color: #fff;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.app-launcher__title {
+  margin: 0 0 var(--space-2);
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-500);
+}
+
+.app-launcher__empty {
+  margin: 0;
+  padding: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink-500);
+}
+
+.app-launcher__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+
+.app-launcher__app {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--ink-700);
+  text-decoration: none;
+}
+
+.app-launcher__app:hover,
+.app-launcher__app:focus-visible {
+  background-color: var(--surface-blue);
+}
+
+.app-launcher__app[aria-current='page'] {
+  background-color: var(--surface-blue);
+}
+
+.app-launcher__icon {
+  grid-row: span 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--radius-lg);
+  background-color: var(--surface-blue);
+  color: var(--admin-brand);
+}
+
+.app-launcher__name {
+  font-weight: 600;
+}
+
+.app-launcher__desc {
+  font-size: var(--text-sm);
+  color: var(--ink-500);
+}
+
+/* Accounts & access (components/admin/accounts/AccountsApp.tsx). */
+.acc-lines {
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--ink-700);
+  display: grid;
+  gap: var(--space-1);
+}
+
+.acc-apps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.acc-app {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.acc-app__name {
+  margin: 0;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.acc-app__note {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm);
+  color: var(--ink-500);
+}
+
+.acc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.acc-app--stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.acc-app--stack > button {
+  align-self: flex-start;
+}
+
+/* One application on a person's detail: access in the head, their roles under it. */
+.acc-app--card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+}
+
+.acc-app__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.acc-apps__help {
+  margin: 0 0 var(--space-2);
+}
+
+.acc-roles {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-border);
+}
+
+.acc-roles__label {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-700);
+}
+
+.acc-roles__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.acc-role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background-color: var(--surface-blue);
+  font-weight: 600;
+}
+
+.acc-role-chip__kind {
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--ink-500);
+}
+
+.acc-roles__group {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.acc-roles__group legend {
+  padding-inline: var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.acc-roles__hint {
+  display: block;
+  color: var(--ink-500);
+  font-size: 0.78rem;
+}
+
+.acc-roles__off,
+.acc-roles__loading {
+  margin: 0;
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-border);
+}
+
+/* Roles & permissions: built-in and custom roles, one app at a time. */
+.roles-section {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-6);
+}
+
+.roles-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.roles-section__title {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+/* Roles & permissions (components/admin/accounts/RolesPanel.tsx). */
+.roles-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--space-3);
+}
+
+.roles-group {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  display: grid;
+  gap: var(--space-2);
+}
+
+.roles-group legend {
+  padding: 0 var(--space-1);
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+
+.roles-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+/* The phone-app line in the role dialog: a fact about the role, not a choice. */
+.roles-phone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.roles-phone__label {
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.roles-phone__label::after {
+  content: ':';
+}
+
+.roles-check input {
+  margin-top: 0.2rem;
+}
+
+.roles-picker {
+  display: grid;
   gap: var(--space-2);
 }
 
@@ -2065,6 +2440,39 @@
   background-image: linear-gradient(160deg, #cfe9fb 0%, #e6f4fe 45%, #f6fbff 100%);
 }
 
+/* "Forgot password?", "Send a new code", "Back to sign in" under the sign-in card's form. */
+.admin-login__aside {
+  margin: var(--space-4) 0 0;
+  text-align: center;
+  font-size: var(--text-sm);
+  color: var(--ink-500);
+}
+
+.admin-login__aside a,
+.link-button {
+  color: var(--admin-brand);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.admin-login__aside a:hover,
+.link-button:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.link-button {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.link-button:disabled {
+  color: var(--ink-500);
+  cursor: default;
+}
+
 .admin-login__card {
   width: 100%;
   max-width: 26rem;
@@ -2093,6 +2501,11 @@
   margin: 0;
   font-size: var(--text-2xl);
   text-align: center;
+}
+
+/* A title with no lede under it keeps the lede's gap above the form. */
+.admin-login__title--alone {
+  margin-bottom: var(--space-6);
 }
 
 .admin-login__lede {
@@ -2828,4 +3241,70 @@
   font-size: var(--text-base);
   line-height: var(--leading-relaxed);
   color: var(--ink-700);
+}
+
+/* ===========================================================================
+   HR request types: the form a type asks (raised by HR or by the employee),
+   the "waiting for approval" line on a request, and the Request types list.
+   Built on the dialog and field furniture (`.tc-*`, `.field`) and the
+   workflow screens' (`.hrw-*`).
+   =========================================================================== */
+
+/* A request type's questions: two to a row where there is room, one on a phone. */
+.hrq-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  align-items: start;
+  gap: var(--space-4) var(--space-5);
+}
+
+/* A long answer, or a message, takes the whole row. */
+.hrq-form__wide {
+  grid-column: 1 / -1;
+}
+
+.hrq-form__optional {
+  font-weight: 400;
+  color: var(--ink-500);
+}
+
+/* "Waiting for approval. It is decided under Approvals." in place of HR's actions. */
+.hrq-waiting {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background-color: var(--info-050);
+  font-size: var(--text-sm);
+  color: var(--ink-700);
+}
+
+.hrq-waiting svg {
+  flex: none;
+  margin-top: 0.15rem;
+  color: var(--info-600);
+}
+
+/* A request type's approval in words, in the list. */
+.hrq-approval {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  font-size: var(--text-sm);
+}
+
+.hrq-approval__more {
+  text-align: left;
+}
+
+/* "Request type" and "Off" beside a request type's heading on the Workflows tab. */
+.hrw-type__tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-left: var(--space-3);
+  vertical-align: middle;
+  font-family: var(--font-sans);
 }

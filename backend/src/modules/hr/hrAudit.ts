@@ -33,8 +33,8 @@ export async function recordHrAppAudit(input: {
 
   await execute(
     `INSERT INTO audit_logs
-       (actor_type, actor_id, actor_label, action, entity_type, entity_id, summary, meta, ip_address)
-     VALUES ('employee', ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (actor_type, actor_id, actor_label, action, entity_type, entity_id, summary, meta, ip_address, account_id)
+     VALUES ('employee', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.actor.id,
       label,
@@ -44,6 +44,7 @@ export async function recordHrAppAudit(input: {
       input.summary.slice(0, 255),
       JSON.stringify({ ...(input.meta ?? {}), hrUserId: input.actor.id }),
       input.ipAddress ?? null,
+      input.actor.accountId ?? null,
     ],
   ).catch((error) =>
     logger.error('Could not write HR app audit log', {
@@ -51,4 +52,38 @@ export async function recordHrAppAudit(input: {
       ...describeError(error),
     }),
   );
+}
+
+/**
+ * An entry for something done through the shared approval inbox (phase 6), which serves the
+ * HR app, HR self-service on the website and the HR office alike: labelled by ACCOUNT, with
+ * the profile it acted as, so the entry reads the same whichever screen it came from.
+ */
+export async function recordAccountAudit(input: {
+  actor: { accountId: number | null; name: string; email?: string | null; profileId: number | null; via: 'cookie' | 'bearer' };
+  action: string;
+  entityType: string;
+  entityId?: number | null;
+  summary: string;
+  meta?: Record<string, unknown> | null;
+  ipAddress?: string | null;
+}): Promise<void> {
+  const label = `${input.actor.name}${input.actor.email ? ` <${input.actor.email}>` : ''}`.slice(0, 190);
+  await execute(
+    `INSERT INTO audit_logs
+       (actor_type, actor_id, actor_label, action, entity_type, entity_id, summary, meta, ip_address, account_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      input.actor.via === 'cookie' ? 'admin' : 'employee',
+      input.actor.profileId,
+      label,
+      input.action,
+      input.entityType,
+      input.entityId ?? null,
+      input.summary.slice(0, 255),
+      input.meta ? JSON.stringify(input.meta) : null,
+      input.ipAddress ?? null,
+      input.actor.accountId,
+    ],
+  ).catch((error) => logger.error('Could not write audit log', { action: input.action, ...describeError(error) }));
 }

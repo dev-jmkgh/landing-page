@@ -7,24 +7,25 @@ import { FormAlert } from '@/components/forms/Fields';
 import { Icon } from '@/components/ui/Icon';
 import type { HrPaginated } from '@/lib/hr';
 import {
-  HR_REQUEST_CATEGORIES,
-  HR_REQUEST_CATEGORY_LABELS,
   HR_REQUEST_STATUS_LABELS,
   HR_REQUEST_STATUS_TONE,
   hrRequestsApi,
   type HrRequest,
-  type HrRequestCategory,
   type HrRequestStatusFilter,
+  type RequestType,
 } from '@/lib/hrRequests';
 import { DateTimeCell, EmptyPanel, Pager, Tag, TableSkeleton } from '../../telecalling/shared';
 import { isAbort, pageCount, readFailure } from '../leave/shared';
+import { AddedBy, PanelNoticeAlert, useHrCan, type PanelNotice } from '../onbehalf/shared';
+import { RaiseRequestDialog } from './RaiseRequestDialog';
 
 /**
- * The HR request queue: open first, then in progress, the oldest first within each —
- * the request that has waited longest is at the top.
+ * The HR request queue: open first, then in progress, then those still waiting for their
+ * approval steps — the oldest first within each, so the request that has waited longest
+ * is at the top.
  *
- * "Waiting" (open + in progress) is the default view: that is HR's to-do list. Closed
- * requests stay reachable for the record.
+ * "Waiting" (waiting for approval, open, in progress) is the default view: that is HR's
+ * to-do list. Closed requests stay reachable for the record.
  */
 
 const PAGE_SIZE = 20;
@@ -33,32 +34,56 @@ const STATUS_FILTERS: { key: HrRequestStatusFilter; label: string }[] = [
   { key: 'active', label: 'Waiting' },
   { key: 'open', label: 'Open' },
   { key: 'in_progress', label: 'In progress' },
+  { key: 'pending', label: 'Being approved' },
   { key: 'closed', label: 'Closed' },
   { key: 'all', label: 'All' },
 ];
+
+/** "by Asha" under a closed request's status: whoever decided it. */
+const DECIDED: ReadonlySet<HrRequest['status']> = new Set(['approved', 'resolved', 'rejected']);
 
 export function RequestQueue({
   counts,
   refreshKey,
   onOpen,
+  onRaised,
   onUnauthorized,
 }: {
   counts: { open: number; inProgress: number } | null;
   /** Bumped by the panel when a request changed elsewhere; the page is re-read. */
   refreshKey: number;
   onOpen: (request: HrRequest, opener: HTMLElement | null) => void;
+  /** A request was raised for an employee here: the panel refreshes its badge. */
+  onRaised?: () => void;
   onUnauthorized: () => void;
 }) {
+  const can = useHrCan();
+  const [raising, setRaising] = useState(false);
+  const [notice, setNotice] = useState<PanelNotice | null>(null);
   const [status, setStatus] = useState<HrRequestStatusFilter>('active');
-  const [category, setCategory] = useState<HrRequestCategory | 'all'>('all');
+  /** A request type's id, or '' for every type. */
+  const [typeFilter, setTypeFilter] = useState('');
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
   const [page, setPage] = useState(1);
+  /** For the filter. A short list; without it the filter offers "Every type" only. */
+  const [types, setTypes] = useState<RequestType[] | null>(null);
 
   const [data, setData] = useState<HrPaginated<HrRequest> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    hrRequestsApi
+      .listTypes(controller.signal)
+      .then(setTypes)
+      .catch(() => {
+        // The filter is a convenience; the queue works without it.
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const next = search.trim();
@@ -71,8 +96,14 @@ export function RequestQueue({
   }, [search, debounced]);
 
   const query = useMemo(
-    () => ({ status, category, q: debounced || undefined, page, pageSize: PAGE_SIZE }),
-    [status, category, debounced, page],
+    () => ({
+      status,
+      requestTypeId: typeFilter ? Number(typeFilter) : undefined,
+      q: debounced || undefined,
+      page,
+      pageSize: PAGE_SIZE,
+    }),
+    [status, typeFilter, debounced, page],
   );
 
   const load = useCallback(async () => {
@@ -105,7 +136,7 @@ export function RequestQueue({
 
   useEffect(() => () => abort.current?.abort(), []);
 
-  const filtered = category !== 'all' || debounced !== '';
+  const filtered = typeFilter !== '' || debounced !== '';
 
   const empty =
     status === 'active' && !filtered
@@ -162,22 +193,22 @@ export function RequestQueue({
           </div>
 
           <div className="field">
-            <label className="field__label" htmlFor="hrr-category">
-              Category
+            <label className="field__label" htmlFor="hrr-type">
+              Request type
             </label>
             <select
-              id="hrr-category"
+              id="hrr-type"
               className="select"
-              value={category}
+              value={typeFilter}
               onChange={(event) => {
-                setCategory(event.target.value as HrRequestCategory | 'all');
+                setTypeFilter(event.target.value);
                 setPage(1);
               }}
             >
-              <option value="all">Every category</option>
-              {HR_REQUEST_CATEGORIES.map((value) => (
-                <option key={value} value={value}>
-                  {HR_REQUEST_CATEGORY_LABELS[value]}
+              <option value="">Every type</option>
+              {(types ?? []).map((type) => (
+                <option key={type.id} value={String(type.id)}>
+                  {type.isActive ? type.name : `${type.name} (switched off)`}
                 </option>
               ))}
             </select>
@@ -187,6 +218,20 @@ export function RequestQueue({
             <Icon name="refresh" size={16} />
             Refresh
           </button>
+
+          {can('hrm.requests.create') ? (
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => {
+                setNotice(null);
+                setRaising(true);
+              }}
+            >
+              <Icon name="add" size={16} />
+              Raise for an employee
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -198,6 +243,7 @@ export function RequestQueue({
       ) : null}
 
       {error ? <FormAlert variant="error">{error}</FormAlert> : null}
+      <PanelNoticeAlert notice={notice} />
 
       {data === null ? (
         loading ? (
@@ -213,7 +259,7 @@ export function RequestQueue({
               onAction={
                 filtered
                   ? () => {
-                      setCategory('all');
+                      setTypeFilter('');
                       setSearch('');
                       setDebounced('');
                       setPage(1);
@@ -255,7 +301,7 @@ export function RequestQueue({
                       }
                     >
                       <span className="tc-mono tc-muted">#{row.id}</span>
-                      <Tag>{HR_REQUEST_CATEGORY_LABELS[row.category]}</Tag>
+                      <Tag>{row.typeName}</Tag>
                       {row.commentCount > 0 ? (
                         <span className="tc-muted">
                           {row.commentCount} {row.commentCount === 1 ? 'message' : 'messages'}
@@ -271,22 +317,25 @@ export function RequestQueue({
                   render: (row) => (
                     <CellStack primary={row.employeeName}>
                       <span className="tc-mono tc-muted">{row.employeeCode}</span>
+                      <AddedBy via={row.createdVia} name={row.createdByName} />
                     </CellStack>
                   ),
                 },
                 {
                   key: 'status',
                   header: 'Status',
-                  width: '9rem',
+                  width: '10.5rem',
                   render: (row) => (
                     <CellStack
                       primary={
                         <Tag tone={HR_REQUEST_STATUS_TONE[row.status]}>{HR_REQUEST_STATUS_LABELS[row.status]}</Tag>
                       }
                       secondary={
-                        row.resolvedByName && (row.status === 'resolved' || row.status === 'rejected')
+                        row.resolvedByName && DECIDED.has(row.status)
                           ? `by ${row.resolvedByName}`
-                          : undefined
+                          : row.status === 'pending'
+                            ? 'Decided under Approvals'
+                            : undefined
                       }
                     />
                   ),
@@ -336,6 +385,19 @@ export function RequestQueue({
           noun="request"
           busy={loading}
           onChange={setPage}
+        />
+      ) : null}
+
+      {raising ? (
+        <RaiseRequestDialog
+          onClose={() => setRaising(false)}
+          onRaised={(_request, next) => {
+            setRaising(false);
+            setNotice(next);
+            onRaised?.();
+            void load();
+          }}
+          onUnauthorized={onUnauthorized}
         />
       ) : null}
     </>

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { RowDataPacket } from '../../../db/pool';
-import { requireHrActor } from '../../../middleware/hrActor';
+import { requireHrActor, requireHrBearer } from '../../../middleware/hrActor';
 import { asyncHandler } from '../../../middleware/errorHandler';
 import { mobileSyncLimiter } from '../../../middleware/rateLimit';
 import { validateBody, validateQuery } from '../../../middleware/validate';
@@ -152,6 +152,7 @@ hrAttendanceRouter.get(
  */
 hrAttendanceRouter.post(
   '/check-in',
+  requireHrBearer,
   mobileSyncLimiter,
   validateBody(punchSchema),
   asyncHandler(async (request, response) => {
@@ -175,6 +176,7 @@ hrAttendanceRouter.post(
 
 hrAttendanceRouter.post(
   '/check-out',
+  requireHrBearer,
   mobileSyncLimiter,
   validateBody(punchSchema),
   asyncHandler(async (request, response) => {

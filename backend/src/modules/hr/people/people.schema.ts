@@ -10,7 +10,7 @@ import {
   pageQuerySchema,
 } from '../hr.schema';
 import { hrSignupSchema } from '../hrAuth.routes';
-import { COMP_OFF_VALIDITY, WEEKDAYS } from '../settings/hrSettings';
+import { COMP_OFF_VALIDITY, PERMISSION_MONTHLY_MINUTES, WEEKDAYS } from '../settings/hrSettings';
 
 /**
  * Request schemas and records for employee records and the organisation lists
@@ -135,6 +135,9 @@ export type Department = {
   isActive: boolean;
   /** Active, approved employees in it — the same headcount the dashboard reports. */
   employeeCount: number;
+  /** The department's head (migration 045), an approver a workflow can name. */
+  headUserId: number | null;
+  headName: string | null;
 };
 
 export type Designation = {
@@ -293,12 +296,20 @@ export const settingsPatchSchema = z
       .min(COMP_OFF_VALIDITY.min, `Use ${COMP_OFF_VALIDITY.min} to ${COMP_OFF_VALIDITY.max} days.`)
       .max(COMP_OFF_VALIDITY.max, `Use ${COMP_OFF_VALIDITY.min} to ${COMP_OFF_VALIDITY.max} days.`)
       .optional(),
+    /* Permission: minutes a month each employee may take. 0 turns Permission off. */
+    permissionMinutesPerMonth: z.coerce
+      .number()
+      .int('Use whole minutes.')
+      .min(PERMISSION_MONTHLY_MINUTES.min, 'Use 0 to 40 hours a month.')
+      .max(PERMISSION_MONTHLY_MINUTES.max, 'Use 0 to 40 hours a month.')
+      .optional(),
   })
   .refine(
     (value) =>
       value.attendanceTrackedFrom !== undefined ||
       value.defaultWeeklyOff !== undefined ||
       value.payrollCycleStartDay !== undefined ||
-      value.compOffValidityDays !== undefined,
+      value.compOffValidityDays !== undefined ||
+      value.permissionMinutesPerMonth !== undefined,
     { message: 'Nothing to change.', path: ['form'] },
   );

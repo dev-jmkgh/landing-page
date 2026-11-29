@@ -19,7 +19,14 @@ import {
   type LeaveBalance,
   type LeaveRequest,
 } from '@/lib/hrLeave';
+import {
+  approvesOnlyAStage,
+  describePartialApproval,
+  workflowRefusal,
+  type WorkflowView,
+} from '@/lib/hrWorkflow';
 import { Tag } from '../../telecalling/shared';
+import { WorkflowProgress } from '../workflow/WorkflowProgress';
 import { HrDialog, isAbort, writeFailure } from './shared';
 
 /**
@@ -68,6 +75,13 @@ export function LeaveRequestDialog({
   const [error, setError] = useState<string | null>(null);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
 
+  /* The request's approval workflow: whether approving now passes only one stage of it. */
+  const [workflow, setWorkflow] = useState<WorkflowView | null | undefined>(undefined);
+  const [progressKey, setProgressKey] = useState(0);
+  const stageOnly = request.status === 'pending' && approvesOnlyAStage(workflow);
+  const nextStage =
+    stageOnly && workflow ? workflow.stages.find((stage) => stage.stageNo === workflow.currentStageNo + 1) : undefined;
+
   const accrual = request.leaveType.monthlyAccrual;
   const canChangeDates = !request.leaveType.isCompOff;
 
@@ -79,10 +93,13 @@ export function LeaveRequestDialog({
   const paidParsed = paidDays.trim() === '' ? null : Number(paidDays);
   const paidInvalid = paidParsed !== null && (!Number.isInteger(paidParsed) || paidParsed < 0 || paidParsed > 365);
 
-  const changes: ApprovalChanges = {
-    ...(datesChanged ? { startDate, endDate } : {}),
-    ...(accrual && paidParsed !== null && !paidInvalid ? { paidDays: paidParsed } : {}),
-  };
+  // Only the approval that decides the request may change its dates or paid days.
+  const changes: ApprovalChanges = stageOnly
+    ? {}
+    : {
+        ...(datesChanged ? { startDate, endDate } : {}),
+        ...(accrual && paidParsed !== null && !paidInvalid ? { paidDays: paidParsed } : {}),
+      };
   const changesKey = JSON.stringify(changes);
 
   /* The employee's balance for this type, in the year the leave starts. Advice only. */
@@ -169,10 +186,26 @@ export function LeaveRequestDialog({
     setError(null);
 
     try {
-      const decided =
-        decision === 'approve'
-          ? await leaveAdminApi.approve(request.id, trimmed, changes)
-          : await leaveAdminApi.reject(request.id, trimmed);
+      let decided: LeaveRequest;
+      if (decision === 'approve') {
+        const result = await leaveAdminApi.approve(request.id, trimmed, changes);
+        decided = result.request;
+        const outcome = result.workflow?.outcome;
+        if (outcome === 'stage' || outcome === 'waiting') {
+          // One stage passed; the request is still pending, waiting for the next approver.
+          const next = await describePartialApproval('leave_request', request.id, outcome);
+          onDecided(
+            decided,
+            `${request.employeeName}'s ${request.leaveType.name.toLowerCase()} (${formatLeaveRange(
+              decided.startDate,
+              decided.endDate,
+            )}): ${next}`,
+          );
+          return;
+        }
+      } else {
+        decided = await leaveAdminApi.reject(request.id, trimmed);
+      }
       const unpaid =
         decided.unpaidDays && decided.unpaidDays > 0
           ? ` ${formatDays(decided.unpaidDays)} ${decided.unpaidDays === 1 ? 'is' : 'are'} unpaid (loss of pay).`
@@ -187,6 +220,13 @@ export function LeaveRequestDialog({
           : `${request.employeeName}'s ${request.leaveType.name.toLowerCase()} request was rejected. They are notified in the HR app.`,
       );
     } catch (caught) {
+      // Waiting for someone else, or their own request: the workflow's own sentence.
+      const refusal = workflowRefusal(caught);
+      if (refusal) {
+        setError(refusal);
+        setProgressKey((key) => key + 1);
+        return;
+      }
       const message = writeFailure(
         caught,
         onUnauthorized,
@@ -214,8 +254,9 @@ export function LeaveRequestDialog({
       ? Math.round((balance.entitled - balance.used - request.days) * 10) / 10
       : null;
 
-  const approveLabel =
-    preview && !approvalBlocked
+  const approveLabel = stageOnly
+    ? 'Approve this stage'
+    : preview && !approvalBlocked
       ? `Approve ${formatDayCount(preview.days)} ${preview.days <= 1 ? 'day' : 'days'}`
       : 'Approve';
 
@@ -309,6 +350,16 @@ export function LeaveRequestDialog({
           <dt>Applied</dt>
           <dd>{formatDateTime(request.createdAt)} IST</dd>
 
+          {request.createdVia === 'on_behalf' ? (
+            <>
+              <dt>Added by</dt>
+              <dd>
+                <span>{request.createdByName || 'HR'}</span>
+                <span className="tc-muted">for {request.employeeName}, on the admin portal</span>
+              </dd>
+            </>
+          ) : null}
+
           {request.reviewedAt ? (
             <>
               <dt>{request.status === 'rejected' ? 'Rejected by' : 'Decided by'}</dt>
@@ -337,6 +388,14 @@ export function LeaveRequestDialog({
             </>
           ) : null}
         </dl>
+
+        <WorkflowProgress
+          recordType="leave_request"
+          recordId={request.id}
+          refreshKey={progressKey}
+          onView={setWorkflow}
+          onUnauthorized={onUnauthorized}
+        />
 
         {request.leaveType.kind === 'leave' ? (
           <section className="tc-dialog__section" aria-labelledby={`${uid}-balance`}>
@@ -396,7 +455,17 @@ export function LeaveRequestDialog({
               What to approve
             </h3>
 
-            {canChangeDates ? (
+            {stageOnly && workflow ? (
+              <p className="tc-dialog__note">
+                This approves stage {workflow.currentStageNo} of {workflow.stages.length}
+                {nextStage
+                  ? `; the request then waits for “${nextStage.name}”.`
+                  : '; the others at this stage must approve as well before it is decided.'}{' '}
+                Dates and paid days can be changed only by the approval that decides it.
+              </p>
+            ) : null}
+
+            {stageOnly ? null : canChangeDates ? (
               <div className="tc-form__grid">
                 <div className="field">
                   <label className="field__label" htmlFor={`${uid}-start`}>
@@ -429,7 +498,7 @@ export function LeaveRequestDialog({
             ) : (
               <p className="tc-dialog__note">Compensatory leave is approved for the day asked for, or rejected.</p>
             )}
-            {datesChanged ? (
+            {datesChanged && !stageOnly ? (
               <p className="field__hint">
                 Changed from {formatLeaveRange(request.startDate, request.endDate)}; the employee is told the
                 dates approved.{' '}
@@ -447,7 +516,7 @@ export function LeaveRequestDialog({
               </p>
             ) : null}
 
-            {accrual ? (
+            {accrual && !stageOnly ? (
               <div className={`field hrl-quota-field${paidInvalid ? ' field--invalid' : ''}`}>
                 <label className="field__label" htmlFor={`${uid}-paid`}>
                   Days paid from {request.leaveType.name}

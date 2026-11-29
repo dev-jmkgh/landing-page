@@ -184,6 +184,13 @@ export async function verifyHrEmailOtp(email: string, code: string): Promise<HrV
     'UPDATE hr_users SET email_verified_at = NOW() WHERE id = ? AND email_verified_at IS NULL',
     [user.id],
   );
+  // The address is the account's (migration 040): confirmed once is confirmed for it.
+  await execute(
+    `UPDATE accounts a JOIN hr_users u ON u.account_id = a.id
+        SET a.email_verified_at = NOW()
+      WHERE u.id = ? AND a.email_verified_at IS NULL`,
+    [user.id],
+  );
 
   logger.info('HR employee email verified', { userId: user.id });
 

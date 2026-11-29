@@ -13,4 +13,8 @@
 @import './hr-admin-leave.css';
 @import './hr-admin-payroll.css';
 @import './hr-admin-reports.css';
+@import './my-hr.css';
+@import './hr-admin-workflow.css';
 @import './knowledge-base.css';
+/* A colour per admin app, the admin's modern finish, and Home. Last: it refines the above. */
+@import './admin-theme.css';

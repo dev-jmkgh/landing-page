@@ -37,12 +37,27 @@ export const HR_REQUEST_CATEGORY_LABELS: Record<HrRequestCategory, string> = {
   other: 'Other',
 };
 
-export const HR_REQUEST_STATUSES = ['open', 'in_progress', 'resolved', 'rejected', 'cancelled'] as const;
+/**
+ * `pending`  — waiting for its approval steps (a request type that has them)
+ * `open`     — with HR, nobody has picked it up yet
+ * `approved` — approved, and nothing more is needed (a type whose approval completes it)
+ */
+export const HR_REQUEST_STATUSES = [
+  'pending',
+  'open',
+  'in_progress',
+  'approved',
+  'resolved',
+  'rejected',
+  'cancelled',
+] as const;
 export type HrRequestStatus = (typeof HR_REQUEST_STATUSES)[number];
 
 export const HR_REQUEST_STATUS_LABELS: Record<HrRequestStatus, string> = {
+  pending: 'Waiting for approval',
   open: 'Open',
   in_progress: 'In progress',
+  approved: 'Approved',
   resolved: 'Resolved',
   rejected: 'Rejected',
   cancelled: 'Cancelled',
@@ -52,19 +67,112 @@ export const HR_REQUEST_STATUS_TONE: Record<
   HrRequestStatus,
   'warn' | 'progress' | 'good' | 'bad' | 'neutral'
 > = {
+  pending: 'warn',
   open: 'warn',
   in_progress: 'progress',
+  approved: 'good',
   resolved: 'good',
   rejected: 'bad',
   cancelled: 'neutral',
 };
 
-/** The list filter: each status, plus `active` (open + in progress) and `closed`. */
+/** The list filter: each status, plus `active` (pending, open, in progress) and `closed`. */
 export type HrRequestStatusFilter = HrRequestStatus | 'active' | 'closed' | 'all';
 
-/** Still waiting on somebody — HR may comment and decide. */
+/** Still waiting on somebody — the employee and HR may still write on it. */
 export function isActiveRequest(status: HrRequestStatus): boolean {
-  return status === 'open' || status === 'in_progress';
+  return status === 'pending' || status === 'open' || status === 'in_progress';
+}
+
+/* ---- request types: the kinds of request, built-in and HR's own ---- */
+
+export const FORM_FIELD_KINDS = ['text', 'long_text', 'number', 'date', 'yes_no', 'choice'] as const;
+export type FormFieldKind = (typeof FORM_FIELD_KINDS)[number];
+
+export const FORM_FIELD_KIND_LABELS: Record<FormFieldKind, string> = {
+  text: 'Short text',
+  long_text: 'Long text',
+  number: 'Number',
+  date: 'Date',
+  yes_no: 'Yes/no',
+  choice: 'Choice',
+};
+
+/** One question on a request type's form. `key` is the server's; answers are stored by it. */
+export type FormField = {
+  key: string;
+  label: string;
+  kind: FormFieldKind;
+  required: boolean;
+  /** For `choice`: the options, in order. Empty otherwise. */
+  options: string[];
+  hint: string | null;
+};
+
+/** A form field as sent: a new one has no `key` yet, an existing one keeps its own. */
+export type FormFieldInput = Omit<FormField, 'key'> & { key?: string };
+
+/** The server's limits, said up front in the form builder. */
+export const REQUEST_TYPE_LIMITS = {
+  name: 120,
+  description: 300,
+  fields: 15,
+  label: 80,
+  hint: 160,
+  options: 20,
+  option: 80,
+} as const;
+
+export type RequestType = {
+  id: number;
+  code: string;
+  name: string;
+  description: string | null;
+  category: HrRequestCategory;
+  /** One of the built-in kinds: it can be renamed or switched off, never deleted. */
+  isSystem: boolean;
+  /** False for "Profile update", which stays as it is. */
+  isEditable: boolean;
+  fields: FormField[];
+  needsApproval: boolean;
+  /** Approved: HR then handles it (`hr`), or that completes it (`done`). */
+  afterApproval: 'hr' | 'done';
+  isActive: boolean;
+  sortOrder: number;
+  /** Its workflows' kind on HR → Workflows. */
+  workflowType: `request:${number}`;
+  createdByName: string | null;
+  updatedByName: string | null;
+  updatedAt: string;
+  requestCount: number;
+};
+
+export type RequestTypeInput = {
+  name: string;
+  description: string | null;
+  fields: FormFieldInput[];
+  needsApproval: boolean;
+  afterApproval: 'hr' | 'done';
+  isActive: boolean;
+};
+
+/** One answer of a request's form, as asked. `text` is ready to show: "25,000", "Yes", "3 Dec 2026", "—". */
+export type HrRequestAnswer = {
+  key: string;
+  label: string;
+  kind: FormFieldKind;
+  value: string | number | boolean | null;
+  text: string;
+};
+
+/** Answers as the server takes them, by field key. */
+export type AnswersInput = Record<string, string | number | boolean>;
+
+/** "Amount (number, required) · Reason (choice)". */
+export function describeForm(fields: FormField[]): string {
+  return fields
+    .map((field) => `${field.label} (${FORM_FIELD_KIND_LABELS[field.kind].toLowerCase()}${field.required ? ', required' : ''})`)
+    .join(' · ');
 }
 
 /**
@@ -129,8 +237,15 @@ export type HrRequest = {
   employeeName: string;
   employeeCode: string;
   category: HrRequestCategory;
+  /** Its request type, and the type's name — what the request is ("Salary advance", "Letter"). */
+  requestTypeId: number | null;
+  typeName: string;
   subject: string;
   details: string | null;
+  /** The type's form as answered; [] for a type without one. */
+  answers: HrRequestAnswer[];
+  /** It went through approval steps: its progress can be shown. */
+  hasApproval: boolean;
   /** Only for `profile_update`; null for every other category. */
   payload: ProfileUpdatePayload | null;
   status: HrRequestStatus;
@@ -138,6 +253,9 @@ export type HrRequest = {
   resolvedAt: string | null;
   resolutionNote: string | null;
   lastActivityAt: string;
+  /** 'on_behalf' when HR raised it for the employee, with who did. */
+  createdVia: 'self' | 'on_behalf';
+  createdByName: string | null;
   createdAt: string;
   /** Timeline entries somebody wrote — comments, and status changes that carried a note. */
   commentCount: number;
@@ -198,6 +316,7 @@ const BASE = '/admin/hr';
 export type HrRequestQuery = {
   status?: HrRequestStatusFilter;
   category?: HrRequestCategory | 'all';
+  requestTypeId?: number;
   userId?: number;
   q?: string;
   page?: number;
@@ -240,6 +359,28 @@ export function hrDocumentFormData(
 }
 
 export const hrRequestsApi = {
+  /* ---- request types ---- */
+
+  /** Every request type, built-in first, with its form and how many requests it has. A short list. */
+  listTypes: (signal?: AbortSignal) =>
+    adminRequest<{ items: RequestType[] }>(`${BASE}/request-types`, { signal }).then((r) => r.items),
+
+  /** With approval steps, its first workflow (the reporting manager; HR when there is none) is made too. */
+  createType: (body: RequestTypeInput) =>
+    adminRequest<{ requestType: RequestType }>(`${BASE}/request-types`, { method: 'POST', body }).then(
+      (r) => r.requestType,
+    ),
+
+  /** Replaces the name, form and approval settings. 409 for "Profile update". */
+  updateType: (id: number, body: RequestTypeInput) =>
+    adminRequest<{ requestType: RequestType }>(`${BASE}/request-types/${id}`, { method: 'PUT', body }).then(
+      (r) => r.requestType,
+    ),
+
+  /** Only one of HR's own, never used. 409 `request_type_system` / `request_type_used` otherwise. */
+  removeType: (id: number) =>
+    adminRequest<{ success: true }>(`${BASE}/request-types/${id}`, { method: 'DELETE' }),
+
   /* ---- requests ---- */
 
   /** The queue: open first, then in progress, oldest first within each. */
@@ -271,6 +412,21 @@ export const hrRequestsApi = {
       method: 'POST',
       body: note && note.trim() ? { status, note: note.trim() } : { status },
     }),
+
+  /**
+   * Raises a request for an employee: it is theirs, shows in their app, and records who raised
+   * it. A type with approval steps starts waiting for them. The subject is needed only for a
+   * type without a form; field errors come back as `answers.<key>`.
+   */
+  createForEmployee: (body: {
+    userId: number;
+    requestTypeId: number;
+    subject: string | null;
+    details: string | null;
+    answers: AnswersInput;
+    clientKey: string;
+  }) =>
+    adminRequest<{ request: HrRequest; deduplicated: boolean }>(`${BASE}/requests`, { method: 'POST', body }),
 
   addComment: (id: number, body: string) =>
     adminRequest<{ comment: HrRequestComment; request: HrRequest; deduplicated: boolean }>(

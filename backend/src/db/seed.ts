@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { config } from '../config/env';
+import { resolveAccount, setAccountPassword } from '../modules/accounts/account.service';
 import { closePool, execute, queryOne, type RowDataPacket } from './pool';
 import { describeError, logger } from '../utils/logger';
 import { createReference } from '../utils/text';
@@ -48,6 +49,16 @@ async function seedAdmin(): Promise<void> {
      ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash), is_active = 1`,
     [email, passwordHash, 'JMK Administrator'],
   );
+
+  /*
+   * The password belongs to the person's account (migration 040). A new row is adopted
+   * into one here; an existing account is given the seeded password, which then works
+   * in every JMK app they use.
+   */
+  const account = await resolveAccount(email);
+  if (account && account.password_hash !== passwordHash) {
+    await setAccountPassword(null, account.id, passwordHash);
+  }
 
   logger.info('Admin user seeded', { email });
 }

@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import { Router } from 'express';
 import { z } from 'zod';
+import { requireApp } from '../../middleware/actor';
 import { requireAuth, requireCsrf } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
+import { administration, GATE_MESSAGES, gateAccount, hrSelfService, websiteApps } from '../accounts/access.service';
+import { allPermissionsFor, requirePermission } from '../accounts/rbac.service';
 import { loginLimiter } from '../../middleware/rateLimit';
 import { createDownloadUrl, openResume, supportsPresignedUpload } from '../../services/storage';
 import { validateBody, validateQuery } from '../../middleware/validate';
@@ -17,9 +20,9 @@ import {
 import { listEnquiries, updateEnquiryStatus } from '../enquiries/enquiry.repository';
 import { listQuerySchema, statusUpdateSchema, type ListQuery } from '../enquiries/enquiry.schema';
 import { applicationStatusUpdateSchema } from '../applications/application.schema';
-import { hrCredentialsMatch } from '../hr/hrAuth.service';
 import {
   authenticate,
+  authenticateAccount,
   clearSessionCookies,
   createSession,
   setSessionCookies,
@@ -43,26 +46,39 @@ adminRouter.post(
   asyncHandler(async (request, response) => {
     const { email, password } = request.body as z.infer<typeof loginSchema>;
 
-    const identity = await authenticate(email, password);
+    /*
+     * A website profile or the root administrator first, exactly as before; then any JMK
+     * account (phase 7) — the website shows what that account can open, HR self-service
+     * included.
+     */
+    const profileIdentity = await authenticate(email, password);
+    const identity = profileIdentity ?? (await authenticateAccount(email, password));
 
     if (!identity) {
-      /*
-       * An HR app account's own email and password, typed here: say where it works. HR
-       * managers and employees sign in to the HR app; this website is for administrators.
-       * Only when the password is right for that account (see `hrCredentialsMatch`), so a
-       * guesser learns nothing they could not learn by signing in to the app.
-       */
-      if (await hrCredentialsMatch(email, password)) {
-        logger.info('HR app account used on the admin sign-in', { ip: clientIp(request) });
-        throw new HttpError(
-          401,
-          'This is an HR app account. Sign in on the JMK HR app on your phone; this website is for administrators.',
-          { code: 'hr_app_account' },
-        );
-      }
       logger.warn('Failed admin sign-in attempt', { ip: clientIp(request) });
       // Same message whichever factor was wrong — no account enumeration.
       throw unauthorized('Incorrect email or password.');
+    }
+
+    // The password was right; a switched-off account is told so (migration 042).
+    if (identity.accountId !== null) {
+      const gate = await gateAccount(identity.accountId, null);
+      if (!gate.ok) {
+        const { code, message } = GATE_MESSAGES[gate.reason];
+        throw new HttpError(403, message, { code });
+      }
+    }
+
+    /*
+     * Signed in by account alone, with nothing here to open — a telecaller, say. Told where
+     * their work is instead of landing on an empty page. Only once the password is proved,
+     * so a guesser learns nothing they could not learn by signing in to the app.
+     */
+    if (!profileIdentity && (await websiteApps(identity.email)).length === 0 && !(await hrSelfService(identity.email))) {
+      logger.info('Account with nothing on the website signed in there', { ip: clientIp(request) });
+      throw new HttpError(403, 'There is nothing for this account on the website. Use the JMK app on your phone.', {
+        code: 'no_website_access',
+      });
     }
 
     const { token, csrf } = createSession(identity);
@@ -97,10 +113,21 @@ adminRouter.get(
   requireAuth,
   asyncHandler(async (request, response) => {
     // Returned here too so a page reload can recover the token without signing in again.
+    // `apps`: the applications this person can open here, for the app switcher and sidebar.
+    // `canManageAccess` / `canManageRoles`: whether the Administration pages are theirs.
+    // `permissions`: every permission they hold, so the sidebar shows only what they can
+    // open. The server still checks every request; this only spares them dead ends.
+    const email = request.admin!.email;
     response.json({
       success: true,
-      email: request.admin?.email,
+      email,
       csrfToken: request.admin?.csrf,
+      apps: await websiteApps(email),
+      ...(await administration(email)),
+      permissions: await allPermissionsFor(request.accountId ?? null),
+      // HR self-service (phase 7): the person's own HR profile, if any — the "My HR" pages,
+      // which call the HR app's endpoints with this session.
+      selfService: { hr: await hrSelfService(email) },
     });
   }),
 );
@@ -120,6 +147,8 @@ function parseId(value: string | undefined): number {
 adminRouter.get(
   '/enquiries',
   requireAuth,
+  requireApp('enquiries'),
+  requirePermission('enquiries.enquiries.view'),
   validateQuery(listQuerySchema),
   asyncHandler(async (_request, response) => {
     const result = await listEnquiries(response.locals.query as ListQuery);
@@ -130,6 +159,8 @@ adminRouter.get(
 adminRouter.patch(
   '/enquiries/:id/status',
   requireAuth,
+  requireApp('enquiries'),
+  requirePermission('enquiries.enquiries.edit'),
   requireCsrf,
   validateBody(statusUpdateSchema),
   asyncHandler(async (request, response) => {
@@ -151,6 +182,8 @@ adminRouter.patch(
 adminRouter.get(
   '/applications',
   requireAuth,
+  requireApp('enquiries'),
+  requirePermission('enquiries.applications.view'),
   validateQuery(listQuerySchema),
   asyncHandler(async (_request, response) => {
     const result = await listApplications(response.locals.query as ListQuery);
@@ -161,6 +194,8 @@ adminRouter.get(
 adminRouter.patch(
   '/applications/:id/status',
   requireAuth,
+  requireApp('enquiries'),
+  requirePermission('enquiries.applications.edit'),
   requireCsrf,
   validateBody(applicationStatusUpdateSchema),
   asyncHandler(async (request, response) => {
@@ -189,6 +224,8 @@ adminRouter.patch(
 adminRouter.get(
   '/applications/:id/resume',
   requireAuth,
+  requireApp('enquiries'),
+  requirePermission('enquiries.applications.view'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
 

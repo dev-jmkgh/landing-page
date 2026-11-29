@@ -267,8 +267,8 @@ export async function recordAudit(input: AuditInput): Promise<void> {
 
   await execute(
     `INSERT INTO audit_logs
-       (actor_type, actor_id, actor_label, action, entity_type, entity_id, summary, meta, ip_address)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (actor_type, actor_id, actor_label, action, entity_type, entity_id, summary, meta, ip_address, account_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       actorType,
       input.actor?.id ?? null,
@@ -279,6 +279,9 @@ export async function recordAudit(input: AuditInput): Promise<void> {
       input.summary.slice(0, 255),
       input.meta ? JSON.stringify(input.meta) : null,
       input.ipAddress ?? null,
+      // The account behind the actor (migration 045): the profile id alone does not say
+      // which table it is from.
+      input.actor?.accountId ?? null,
     ],
   ).catch((error) =>
     logger.error('Could not write audit log', {

@@ -148,6 +148,16 @@ process.env.SIGNUP_RATE_LIMIT_MAX = '100000';
  */
 process.env.MOBILE_LOGIN_RATE_LIMIT_MAX = '100000';
 
+/** And the forgotten-password limiters, which the appAccess section drives repeatedly. */
+process.env.PASSWORD_RESET_RATE_LIMIT_MAX = '100000';
+
+/**
+ * And the website's sign-in limiter: since phase 7 every account signs in there, and the
+ * self-service section signs several people in on top of the accounts and access sections.
+ * Same reasoning as the mobile one above — nothing here asserts on it.
+ */
+process.env.LOGIN_RATE_LIMIT_MAX = '100000';
+
 let passed = 0;
 let failed = 0;
 
@@ -1215,14 +1225,14 @@ async function main(): Promise<void> {
 
     /* ------------------- HR app: a separate product, separate accounts ---- */
     /*
-     * The HR app and the telecaller app serve overlapping PEOPLE and must share
-     * nothing else. Everything below asserts that independence directly, because it is
-     * a property no single piece of code states — it emerges from the tables, the
-     * routers and the token audiences agreeing, and any one of them regressing alone
-     * would silently re-couple the two products.
+     * The HR app and the telecaller app serve overlapping PEOPLE. Since migration 040 a
+     * person has one JMK account (email and password) with a profile in each app they
+     * use; everything else stays separate — the profile tables, the routers and the
+     * token audiences. Everything below asserts that directly, because it is a property
+     * no single piece of code states, and any one layer regressing alone would silently
+     * re-couple the two products.
      *
-     * The headline case is the one that was impossible before migration 017: the SAME
-     * email address holding an account in both apps at once.
+     * The headline case: the SAME email holding a profile in both apps at once.
      */
     console.log('\nhr app — separation from telecalling');
 
@@ -1308,15 +1318,15 @@ async function main(): Promise<void> {
     );
 
     /*
-     * THE CASE THAT USED TO BE IMPOSSIBLE.
+     * ONE PERSON, ONE ACCOUNT (migration 040).
      *
-     * `telecaller_users.email` is unique and so is `hr_users.email`, but they are
-     * different indexes on different tables — so one person can be a telecaller AND an
-     * HR employee. While the two products shared a table, the second registration was
-     * refused with "that address is already taken" and there was no way to hold both.
+     * One person can be a telecaller AND an HR employee: a profile in each app, both on
+     * one JMK account with one email and one password.
      *
-     * Ravi is a seeded, working telecaller. Registering him in the HR app must succeed
-     * and must leave his telecalling account untouched.
+     * Ravi is a seeded, working telecaller. Registering him in the HR app joins his
+     * existing account, which takes his EXISTING password. A different one is refused:
+     * accepting it would either change his telecalling password or let anyone who knows
+     * his email attach an HR profile to his account.
      */
     const raviBefore = (
       (
@@ -1326,17 +1336,47 @@ async function main(): Promise<void> {
       )[0] as Json[]
     )[0] as Json;
 
+    const dualWrongPassword = await makeClient(base).post('/hr/auth/signup', {
+      name: 'Ravi Telecaller',
+      email: 'ravi@example.test',
+      phone: '+919876500002',
+      password: 'a-different-hr-password',
+    });
+    check(
+      'registering in the HR app with a password that is not his account\'s is refused, on the password field',
+      dualWrongPassword.status === 422 &&
+        /already has a JMK account/.test(String((dualWrongPassword.json.errors as Json)?.password)),
+      dualWrongPassword.json,
+    );
+    const [raviNoHrRow] = (await db.query(
+      "SELECT id FROM hr_users WHERE email = 'ravi@example.test'",
+    )) as [Json[], unknown];
+    check('and creates no HR profile', (raviNoHrRow as Json[]).length === 0, raviNoHrRow);
+
     const dualSignup = await makeClient(base).post('/hr/auth/signup', {
       name: 'Ravi Telecaller',
       email: 'ravi@example.test',
       // His company SIM number: HR's duplicate check is HR's own, and must not see it.
       phone: '+919876500002',
-      password: 'a-different-hr-password',
+      password: 'correct-horse-battery',
     });
     check(
-      'a serving telecaller can ALSO register in the HR app on the same address',
+      'with his existing password, a serving telecaller can ALSO register in the HR app',
       dualSignup.status === 201,
       dualSignup.json,
+    );
+
+    const [raviProfiles] = (await db.query(
+      `SELECT t.account_id AS telecalling, h.account_id AS hr,
+              (SELECT COUNT(*) FROM accounts WHERE email = 'ravi@example.test') AS accounts
+         FROM telecaller_users t JOIN hr_users h ON h.email = t.email
+        WHERE t.email = 'ravi@example.test'`,
+    )) as [Json[], unknown];
+    const raviLink = (raviProfiles as Json[])[0];
+    check(
+      'and both profiles belong to ONE account',
+      Boolean(raviLink?.telecalling) && raviLink?.telecalling === raviLink?.hr && Number(raviLink?.accounts) === 1,
+      raviLink,
     );
 
     const raviAfter = (
@@ -1820,33 +1860,32 @@ async function main(): Promise<void> {
     );
 
     /*
-     * Ravi now holds BOTH accounts, approved, with different passwords. This is the
-     * end state the whole separation exists to make possible — and each password works
-     * only in its own app.
+     * Ravi now holds BOTH profiles, approved, on one account: one password opens both
+     * apps, and each app still decides for itself whether he may use it.
      */
     const raviHr = makeClient(base);
     const raviHrLogin = await raviHr.post('/hr/auth/login', {
       email: 'ravi@example.test',
-      password: 'a-different-hr-password',
+      password: 'correct-horse-battery',
     });
     check(
-      'he signs in to the HR app with his HR password',
+      'he signs in to the HR app with his one password',
       raviHrLogin.status === 200,
       raviHrLogin.status,
     );
 
-    const crossPassword = await makeClient(base).post('/mobile/auth/login', {
+    const refusedPassword = await makeClient(base).post('/hr/auth/login', {
       email: 'ravi@example.test',
       password: 'a-different-hr-password',
     });
     check(
-      'but his HR password does NOT work on the telecaller app',
-      crossPassword.status === 401,
-      crossPassword.status,
+      'and the password his first registration was refused with is not his',
+      refusedPassword.status === 401,
+      refusedPassword.status,
     );
 
     /*
-     * Deactivating the HR account must not touch the telecalling one. This is the
+     * Deactivating the HR profile must not touch the telecalling one. This is the
      * offboarding case that a shared row would have got wrong.
      */
     const deactivated = await adminAsBearer.post(
@@ -1867,7 +1906,7 @@ async function main(): Promise<void> {
 
     const hrAfterDeactivation = await makeClient(base).post('/hr/auth/login', {
       email: 'ravi@example.test',
-      password: 'a-different-hr-password',
+      password: 'correct-horse-battery',
     });
     check(
       'while his HR sign-in is refused',
@@ -3039,6 +3078,14 @@ async function main(): Promise<void> {
       ['hrCompOff', () => import('./e2e/hrCompOff')],
       ['hrAccount', () => import('./e2e/hrAccount')],
       ['hrLeaveLedger', () => import('./e2e/hrLeaveLedger')],
+      ['accounts', () => import('./e2e/accounts')],
+      ['appAccess', () => import('./e2e/appAccess')],
+      ['rbac', () => import('./e2e/rbac')],
+      ['hrOnBehalf', () => import('./e2e/hrOnBehalf')],
+      ['hrWorkflows', () => import('./e2e/hrWorkflows')],
+      ['hrRequestTypes', () => import('./e2e/hrRequestTypes')],
+      ['hrSelfService', () => import('./e2e/hrSelfService')],
+      ['permissionMatrix', () => import('./e2e/permissionMatrix')],
       ['stockbot', () => import('./e2e/stockbot')],
     ];
 

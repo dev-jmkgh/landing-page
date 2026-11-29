@@ -8,7 +8,10 @@ import { FormAlert } from '@/components/forms/Fields';
 import { Icon } from '@/components/ui/Icon';
 import { ApiError } from '@/lib/api';
 import { peopleApi, type Department, type Designation } from '@/lib/hr';
+import { hierarchyAdminApi } from '@/lib/hrWorkflow';
 import { EmptyPanel, Tag, TableSkeleton } from '../telecalling/shared';
+import { DepartmentHeadDialog } from './hierarchy/DepartmentHeadDialog';
+import { onBehalfSearch, useHrCan } from './onbehalf/shared';
 import { HrSettingsCard } from './people/HrSettingsCard';
 import { OrgEntryDialog } from './people/OrgEntryDialog';
 import { isAbort } from './people/shared';
@@ -24,6 +27,9 @@ import { isAbort } from './people/shared';
  * Nothing is ever deleted. An entry is switched off instead: the people already in it
  * stay (nobody is silently moved), but nobody new can be put into it. That keeps every
  * past record, report and payslip pointing at a name that still exists.
+ *
+ * Each department shows its head — whom an approval workflow's "department head" asks —
+ * and, for an account that may manage reporting lines, "Set head" and "Clear head".
  */
 
 type Editing =
@@ -39,6 +45,13 @@ export function HrOrganisationPanel({ onUnauthorized }: { onUnauthorized: () => 
   const [notice, setNotice] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  /* Department heads: whom a workflow's "department head" asks. */
+  const can = useHrCan();
+  const canSetHead = can('hrm.hierarchy.manage');
+  // The directory when this account may read it; otherwise the approved-employee list, which
+  // `hrm.hierarchy.manage` (the permission behind "Set head") may also search.
+  const headSearch = can('hrm.employees.view') ? undefined : onBehalfSearch;
+  const [settingHead, setSettingHead] = useState<Department | null>(null);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -122,6 +135,36 @@ export function HrOrganisationPanel({ onUnauthorized }: { onUnauthorized: () => 
     }
   };
 
+  const clearHead = async (department: Department) => {
+    const confirmed = await dialogs.confirm({
+      title: `Clear the head of ${department.name}?`,
+      message: `${department.headName ?? 'The head'} stops being asked as department head. Until a new head is set, a workflow stage that asks only the department head goes to its fallback for this department.`,
+      confirmLabel: 'Clear head',
+      danger: true,
+    });
+    if (!confirmed) return;
+
+    setBusyKey(`department-${department.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await hierarchyAdminApi.setDepartmentHead(department.id, null);
+      setNotice(`${department.name} has no head now.`);
+      await load();
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) return onUnauthorized();
+      setError(
+        caught instanceof ApiError && caught.status === 403
+          ? 'Only someone who may manage reporting lines can change a department head.'
+          : caught instanceof ApiError
+            ? caught.message
+            : 'Could not clear the head.',
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const stateTag = (entry: { isActive: boolean }) =>
     entry.isActive ? <Tag tone="good">In use</Tag> : <Tag tone="bad">Switched off</Tag>;
 
@@ -169,8 +212,8 @@ export function HrOrganisationPanel({ onUnauthorized }: { onUnauthorized: () => 
                 rows={departments}
                 rowKey={(row) => row.id}
                 rowBusy={(row) => busyKey === `department-${row.id}`}
-                minWidth="34rem"
-                caption="Departments, with the number of active employees in each"
+                minWidth={canSetHead ? '50rem' : '44rem'}
+                caption="Departments, with each one's head and the number of active employees in it"
                 columns={[
                   {
                     key: 'name',
@@ -180,6 +223,13 @@ export function HrOrganisationPanel({ onUnauthorized }: { onUnauthorized: () => 
                         {row.code ? <span className="tc-muted tc-mono">{row.code}</span> : null}
                       </CellStack>
                     ),
+                  },
+                  {
+                    key: 'head',
+                    header: 'Head',
+                    width: '10rem',
+                    render: (row) =>
+                      row.headName ? row.headName : <span className="tc-muted">None</span>,
                   },
                   {
                     key: 'people',
@@ -200,7 +250,7 @@ export function HrOrganisationPanel({ onUnauthorized }: { onUnauthorized: () => 
                     key: 'actions',
                     header: <span className="sr-only">Actions</span>,
                     align: 'end',
-                    width: '10rem',
+                    width: canSetHead ? '16rem' : '10rem',
                     render: (row) => (
                       <CellActions>
                         <button
@@ -215,6 +265,31 @@ export function HrOrganisationPanel({ onUnauthorized }: { onUnauthorized: () => 
                         >
                           Edit
                         </button>
+                        {canSetHead ? (
+                          <button
+                            type="button"
+                            className="btn btn--outline btn--sm"
+                            disabled={busyKey === `department-${row.id}`}
+                            onClick={() => {
+                              setNotice(null);
+                              setSettingHead(row);
+                            }}
+                            aria-label={`${row.headName ? 'Change' : 'Set'} the head of ${row.name}`}
+                          >
+                            {row.headName ? 'Change head' : 'Set head'}
+                          </button>
+                        ) : null}
+                        {canSetHead && row.headUserId !== null ? (
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            disabled={busyKey === `department-${row.id}`}
+                            onClick={() => void clearHead(row)}
+                            aria-label={`Clear the head of ${row.name}`}
+                          >
+                            Clear head
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="btn btn--ghost btn--sm"
@@ -337,6 +412,21 @@ export function HrOrganisationPanel({ onUnauthorized }: { onUnauthorized: () => 
           onClose={() => setEditing(null)}
           onSaved={(message) => {
             setEditing(null);
+            setNotice(message);
+            void load();
+          }}
+          onUnauthorized={onUnauthorized}
+        />
+      ) : null}
+
+      {settingHead ? (
+        <DepartmentHeadDialog
+          key={settingHead.id}
+          department={settingHead}
+          search={headSearch}
+          onClose={() => setSettingHead(null)}
+          onSaved={(_saved, message) => {
+            setSettingHead(null);
             setNotice(message);
             void load();
           }}

@@ -11,6 +11,7 @@ import {
   type LeaveDayCount,
 } from '../calendar/calendar.service';
 import { notifyHr } from '../notifications/hrNotifications.repository';
+import type { Creator } from '../onBehalf';
 import { getHrSettings } from '../settings/hrSettings';
 import { compOffUseBy, earns, freeCompOffDays, workedOffDay, type WorkedOffDay } from './compOff.service';
 import {
@@ -239,6 +240,15 @@ type Problem = {
   message: string;
 };
 
+/**
+ * Who reads a refusal. The employee applying in the app is "you" and is sent to HR for
+ * anything the app cannot do; HR applying on their behalf on the website (migration 044)
+ * reads about "their" requests, and is not told to contact itself.
+ */
+export type Voice = { their: 'your' | 'their'; theyHave: 'you have' | 'they have'; contactHr: boolean };
+export const EMPLOYEE_VOICE: Voice = { their: 'your', theyHave: 'you have', contactHr: true };
+export const HR_VOICE: Voice = { their: 'their', theyHave: 'they have', contactHr: false };
+
 type DraftRequest = {
   leaveTypeId: number;
   startDate: string;
@@ -255,12 +265,12 @@ type StaticAssessment = {
 };
 
 /** Says, in plain words, why a range costs nothing. */
-function nothingToApplyFor(start: string, end: string, count: LeaveDayCount): string {
+function nothingToApplyFor(start: string, end: string, count: LeaveDayCount, voice: Voice = EMPLOYEE_VOICE): string {
   const phrases: string[] = [];
   const reasons = new Set(count.excluded.map((entry) => entry.reason));
   if (reasons.has('weekly_off')) phrases.push('a weekly off');
   if (reasons.has('holiday')) phrases.push('a holiday');
-  if (reasons.has('not_employed')) phrases.push('outside your employment dates');
+  if (reasons.has('not_employed')) phrases.push(`outside ${voice.their} employment dates`);
   const list =
     phrases.length <= 1 ? (phrases[0] ?? 'not a working day') : `${phrases.slice(0, -1).join(', ')} or ${phrases.at(-1)}`;
 
@@ -344,7 +354,7 @@ async function compOffProblems(userId: number, draft: DraftRequest, today: strin
  * count. Every problem is collected rather than stopping at the first, so the preview
  * can show them all at once.
  */
-async function assessStatic(userId: number, draft: DraftRequest): Promise<StaticAssessment> {
+async function assessStatic(userId: number, draft: DraftRequest, voice: Voice): Promise<StaticAssessment> {
   const problems: Problem[] = [];
   const { startDate: start, endDate: end, halfDay } = draft;
   const today = companyToday();
@@ -376,7 +386,9 @@ async function assessStatic(userId: number, draft: DraftRequest): Promise<Static
   if (daysBetween(start, today) > LEAVE_RULES.maxBackdateDays) {
     problems.push({
       field: 'startDate',
-      message: `Leave can be applied for at most ${LEAVE_RULES.maxBackdateDays} days back. Please contact HR for anything older.`,
+      message: voice.contactHr
+        ? `Leave can be applied for at most ${LEAVE_RULES.maxBackdateDays} days back. Please contact HR for anything older.`
+        : `Leave can be recorded at most ${LEAVE_RULES.maxBackdateDays} days back.`,
     });
   }
   if (daysBetween(today, start) > LEAVE_RULES.maxAheadDays) {
@@ -399,7 +411,7 @@ async function assessStatic(userId: number, draft: DraftRequest): Promise<Static
   if (end >= start && span <= LEAVE_RULES.maxSpanDays) {
     count = await countLeaveDays(userId, start, end, halfDay);
     if (count.days === 0) {
-      problems.push({ field: 'startDate', message: nothingToApplyFor(start, end, count) });
+      problems.push({ field: 'startDate', message: nothingToApplyFor(start, end, count, voice) });
     }
   }
 
@@ -423,6 +435,7 @@ async function assessState(
   type: LeaveType,
   draft: DraftRequest,
   days: number,
+  voice: Voice,
 ): Promise<StateAssessment> {
   const problems: Problem[] = [];
 
@@ -430,7 +443,7 @@ async function assessState(
   if (overlap) {
     problems.push({
       field: 'startDate',
-      message: `This overlaps your ${overlap.status} ${overlap.type_name} request for ${humanRange(
+      message: `This overlaps ${voice.their} ${overlap.status} ${overlap.type_name} request for ${humanRange(
         overlap.start_date,
         overlap.end_date,
       )}${halfLabel(overlap.half_day)}.`,
@@ -470,7 +483,9 @@ async function assessState(
   if (tracked && available !== null && days > 0 && roundDays(available - days) < 0) {
     problems.push({
       field: 'form',
-      message: `This is more ${type.name} than you have left. Please contact HR.`,
+      message: voice.contactHr
+        ? `This is more ${type.name} than you have left. Please contact HR.`
+        : `This is more ${type.name} than they have left: ${dayCount(Math.max(0, available))} available.`,
     });
   }
 
@@ -510,14 +525,18 @@ export type LeavePreview = {
  * The same checks as an application, reported rather than thrown, so the app can say
  * "3 working days" — or exactly what is wrong — before submitting.
  */
-export async function previewLeave(userId: number, draft: DraftRequest): Promise<LeavePreview> {
-  const assessment = await assessStatic(userId, draft);
+export async function previewLeave(
+  userId: number,
+  draft: DraftRequest,
+  voice: Voice = EMPLOYEE_VOICE,
+): Promise<LeavePreview> {
+  const assessment = await assessStatic(userId, draft, voice);
   const problems = [...assessment.problems];
 
   let tracked = false;
 
   if (assessment.type) {
-    const state = await assessState(null, userId, assessment.type, draft, assessment.count.days);
+    const state = await assessState(null, userId, assessment.type, draft, assessment.count.days, voice);
     problems.push(...state.problems);
     tracked = state.tracked;
   }
@@ -546,6 +565,17 @@ function isDuplicateClaim(error: unknown): boolean {
 
 export type ApplyResult = { request: LeaveRequest; deduplicated: boolean };
 
+export type ApplyOptions = {
+  /** HR raising it for the employee on the website (migration 044). Absent: the employee. */
+  creator?: Creator | null;
+  /**
+   * The creator is approving it at once (they hold the approve permission). Only changes
+   * who is told what: the approval's own notice is the employee's news, and the manager
+   * is told it is decided rather than that HR will decide.
+   */
+  approveNow?: boolean;
+};
+
 /**
  * Raises a request.
  *
@@ -563,11 +593,15 @@ export type ApplyResult = { request: LeaveRequest; deduplicated: boolean };
 export async function applyForLeave(
   userId: number,
   input: DraftRequest & { reason: string; clientKey: string },
+  options: ApplyOptions = {},
 ): Promise<ApplyResult> {
+  const creator = options.creator ?? null;
+  const voice = creator ? HR_VOICE : EMPLOYEE_VOICE;
+
   const replay = await findRequestByClientKey(userId, input.clientKey);
   if (replay) return { request: toLeaveRequest(replay), deduplicated: true };
 
-  const assessment = await assessStatic(userId, input);
+  const assessment = await assessStatic(userId, input, voice);
   if (assessment.problems.length > 0 || !assessment.type) throw refusal(assessment.problems);
   const type = assessment.type;
   const days = assessment.count.days;
@@ -577,12 +611,14 @@ export async function applyForLeave(
   try {
     outcome = await withTransaction(async (connection) => {
       const exists = await lockEmployee(connection, userId);
-      if (!exists) throw notFound('Your account could not be found. Please sign in again.');
+      if (!exists) {
+        throw notFound(creator ? 'Employee not found.' : 'Your account could not be found. Please sign in again.');
+      }
 
       const raced = await findRequestByClientKey(userId, input.clientKey, connection);
       if (raced) return { id: raced.id, deduplicated: true };
 
-      const state = await assessState(connection, userId, type, input, days);
+      const state = await assessState(connection, userId, type, input, days, voice);
       if (state.problems.length > 0) throw refusal(state.problems);
 
       const id = await insertRequest(connection, {
@@ -595,6 +631,7 @@ export async function applyForLeave(
         reason: input.reason,
         clientKey: input.clientKey,
         compOffEarnedOn,
+        creator,
       });
       return { id, deduplicated: false };
     });
@@ -615,30 +652,67 @@ export async function applyForLeave(
 
   const row = (await findRequestRow(outcome.id))!;
   if (!outcome.deduplicated) {
-    logger.info('HR leave requested', { userId, id: outcome.id, type: type.code, days });
+    // Who decides it is its workflow's (phase 6). Loaded lazily: the engine calls back into
+    // this file to decide, and a static import both ways would be a cycle.
+    const { startWorkflowQuietly } = await import('../workflow/workflow.engine');
+    await startWorkflowQuietly('leave_request', row.id);
+    logger.info('HR leave requested', {
+      userId,
+      id: outcome.id,
+      type: type.code,
+      days,
+      onBehalfOf: creator ? { accountId: creator.accountId } : undefined,
+    });
+    const range = `${humanRange(row.start_date, row.end_date)}${halfLabel(row.half_day)}${earnedLabel(
+      row.comp_off_earned_on,
+    )}`;
     /*
      * The manager is told either way. Work from home and field work wait for THEIR decision;
      * leave is HR's to decide on the admin portal (whose queue and badge show it), and the
      * manager hears of it only to plan around it.
      */
     if (row.manager_id) {
-      const range = `${humanRange(row.start_date, row.end_date)}${halfLabel(row.half_day)}${earnedLabel(
-        row.comp_off_earned_on,
-      )}`;
+      const next = options.approveNow
+        ? 'Approved by HR.'
+        : type.kind === 'leave'
+          ? 'HR will decide on it.'
+          : 'Waiting for your decision.';
       await notifyHr({
         userIds: [row.manager_id],
         kind: 'leave_submitted',
-        title: `${type.name} request from ${row.employee_name}`,
-        body:
-          type.kind === 'leave'
-            ? `${range} · ${dayCount(days)}. HR will decide on it.`
-            : `${range} · ${dayCount(days)}. Waiting for your decision.`,
+        title: creator
+          ? `${type.name} for ${row.employee_name}, added by ${creator.name}`
+          : `${type.name} request from ${row.employee_name}`,
+        body: `${range} · ${dayCount(days)}. ${next}`,
         entityType: 'leave_request',
         entityId: row.id,
       });
     }
+    // Raised for them: the employee should not find it in their list unannounced. When it is
+    // approved at once, the approval's notice says so instead.
+    if (creator && !options.approveNow) await announceAddedLeave(toLeaveRequest(row), creator);
   }
   return { request: toLeaveRequest(row), deduplicated: outcome.deduplicated };
+}
+
+/**
+ * Tells the employee HR applied for something for them. Also sent by the route when an
+ * "approve now" is refused, since the approval's notice will then not come.
+ */
+export async function announceAddedLeave(request: LeaveRequest, creator: Creator): Promise<void> {
+  const range = `${humanRange(request.startDate, request.endDate)}${halfLabel(request.halfDay)}${earnedLabel(
+    request.compOffEarnedOn,
+  )}`;
+  await notifyHr({
+    userIds: [request.userId],
+    kind: 'added_for_you',
+    title: `${creator.name} added ${request.leaveType.name} for you`,
+    body: `${range} · ${dayCount(request.days)}. ${
+      request.leaveType.kind === 'leave' ? 'HR will decide on it.' : 'Waiting for a decision.'
+    }`,
+    entityType: 'leave_request',
+    entityId: request.id,
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -673,6 +747,8 @@ export async function cancelLeave(userId: number, id: number): Promise<LeaveRequ
   }
 
   logger.info('HR leave cancelled', { userId, id, was });
+  const { cancelWorkflowQuietly } = await import('../workflow/workflow.engine');
+  await cancelWorkflowQuietly('leave_request', id, after.employee_name);
 
   // The manager who approved it is planning around it; a pending one simply leaves
   // their queue.
@@ -760,7 +836,9 @@ async function planApproval(db: Db, row: LeaveRequestRow, changes: ApprovalChang
       const count = await countLeaveDays(row.user_id, startDate, endDate, halfDay);
       days = count.days;
       excluded = count.excluded;
-      if (days === 0) problems.push(nothingToApplyFor(startDate, endDate, count).replace('apply for', 'approve'));
+      if (days === 0) {
+        problems.push(nothingToApplyFor(startDate, endDate, count, HR_VOICE).replace('apply for', 'approve'));
+      }
 
       const overlap = await findOverlap(db, row.user_id, startDate, endDate, halfDay, row.id);
       if (overlap) {
@@ -950,9 +1028,15 @@ export async function decideLeave(
   const range = (start: string, end: string, half: HalfDay) =>
     `${humanRange(start, end)}${halfLabel(half)}${earnedLabel(after.comp_off_earned_on)}`;
 
+  // Raised for them by HR: it was never "your request".
+  const subject =
+    decided.createdVia === 'on_behalf'
+      ? `The ${after.type_name} ${decided.createdByName ?? 'HR'} added for you`
+      : 'Your request';
+
   // Told what was approved when it differs from what was asked, and which days are unpaid.
   const approvedBody = (): string => {
-    let body = `Your request for ${range(asked.startDate, asked.endDate, asked.halfDay)} was approved`;
+    let body = `${subject} for ${range(asked.startDate, asked.endDate, asked.halfDay)} was approved`;
     if (decided.requested) body += ` for ${range(decided.startDate, decided.endDate, decided.halfDay)}`;
     body += note ? `: ${note}` : '.';
     if (decided.unpaidDays && decided.unpaidDays > 0) {
@@ -970,7 +1054,7 @@ export async function decideLeave(
     body:
       decision === 'approve'
         ? approvedBody()
-        : `Your request for ${range(after.start_date, after.end_date, after.half_day)} was not approved${
+        : `${subject} for ${range(after.start_date, after.end_date, after.half_day)} was not approved${
             note ? `: ${note}` : '.'
           }`,
     entityType: 'leave_request',

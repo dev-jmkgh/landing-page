@@ -1,12 +1,15 @@
 import type { RequestHandler } from 'express';
 import { config } from '../config/env';
 import { queryOne, type RowDataPacket } from '../db/pool';
-import { requireCsrf } from './auth';
+import { checkWebsiteSession, requireCsrf } from './auth';
 import { verifySession } from '../modules/admin/auth.service';
-import { verifyAccessToken } from '../modules/telecalling/auth/mobileAuth.service';
-import { hasRole, type Actor } from '../modules/telecalling/actor';
+import { GATE_MESSAGES, gateAccount, gateEmail, gateProfile, type AppCode } from '../modules/accounts/access.service';
+import { requestPermissions } from '../modules/accounts/rbac.service';
+import { verifyAccessTokenClaims } from '../modules/telecalling/auth/mobileAuth.service';
+import type { Actor } from '../modules/telecalling/actor';
 import type { EmployeeRole } from '../modules/telecalling/shared.schema';
-import { forbidden, unauthorized } from '../utils/httpError';
+import { tagAuth } from '../routeCatalogue';
+import { forbidden, HttpError, unauthorized } from '../utils/httpError';
 import { describeError, logger } from '../utils/logger';
 
 /**
@@ -72,13 +75,51 @@ function bearerToken(header: string | undefined): string | null {
 }
 
 /**
+ * The HR profile behind a website session, for the HR office pages (phase 7): approved,
+ * switched on, not deleted. Acting as it, someone who runs HR but has no telecalling profile
+ * can use the HR pages their permissions allow.
+ */
+async function hrOfficeActor(accountId: number | null, email: string): Promise<Actor | null> {
+  const row = await queryOne<RowDataPacket & { id: number; name: string; email: string }>(
+    `SELECT id, name, email FROM hr_users
+      WHERE ${accountId !== null ? 'account_id = ?' : 'email = ?'}
+        AND approval_status = 'approved' AND is_active = 1 AND deleted_at IS NULL
+      LIMIT 1`,
+    [accountId ?? email],
+  );
+  if (!row) return null;
+  return { id: row.id, name: row.name, email: row.email, role: 'telecaller', via: 'cookie', accountId, profile: 'hr' };
+}
+
+/**
  * Requires an authenticated telecalling actor.
  *
  * A Bearer token wins when both are present: an explicit Authorization header is a
  * deliberate act by a client, whereas a cookie rides along on every request from a
  * browser that happens to have one.
  */
-export const requireActor: RequestHandler = (request, _response, next) => {
+export const requireActor: RequestHandler = tagAuth(
+  (request, response, next) => resolveActor(request, response, next, false),
+  'staff',
+);
+
+/**
+ * `requireActor` for the HR office pages (`/api/admin/hr`): a website session with no
+ * telecalling profile acts as its HR profile instead (phase 7). Everything there is gated by
+ * `hrm.*` permissions on the ACCOUNT, so which profile signs the audit entry is all it
+ * changes; the entry carries the account too.
+ */
+export const requireOfficeActor: RequestHandler = tagAuth(
+  (request, response, next) => resolveActor(request, response, next, true),
+  'hr-office',
+);
+
+const resolveActor = (
+  request: Parameters<RequestHandler>[0],
+  _response: Parameters<RequestHandler>[1],
+  next: Parameters<RequestHandler>[2],
+  allowHrProfile: boolean,
+): void => {
   /*
    * Already resolved by an earlier router on the same request.
    *
@@ -95,12 +136,33 @@ export const requireActor: RequestHandler = (request, _response, next) => {
     const token = bearerToken(request.get('Authorization'));
 
     if (token) {
-      const actor = verifyAccessToken(token);
-      if (!actor) {
+      const verified = verifyAccessTokenClaims(token);
+      if (!verified) {
         next(unauthorized('Your session has expired. Please sign in again.'));
         return;
       }
-      request.actor = actor;
+      /*
+       * The account behind the token (migration 042), on EVERY request: switched on,
+       * still allowed the telecaller app, and not signed out everywhere since the token
+       * was minted. A 401, so the app tries its refresh token — revoked by the same
+       * switch-off — and lands on the sign-in screen, where the reason is given.
+       */
+      const gate =
+        verified.acc !== undefined
+          ? await gateAccount(verified.acc, 'telecalling', verified.sv)
+          : await gateProfile('telecaller_users', verified.actor.id, 'telecalling');
+      if (!gate.ok) {
+        const { code, message } = GATE_MESSAGES[gate.reason];
+        next(new HttpError(401, message, { code }));
+        return;
+      }
+      request.accountId = gate.accountId;
+      // The account's Telecalling permissions (migration 043), for `requirePermission`
+      // and for the service code's `can`.
+      verified.actor.permissions = await requestPermissions(request, 'telecalling');
+      verified.actor.accountId = gate.accountId;
+      verified.actor.profile = 'telecalling';
+      request.actor = verified.actor;
       next();
       return;
     }
@@ -118,7 +180,12 @@ export const requireActor: RequestHandler = (request, _response, next) => {
       return;
     }
 
-    const actor = await actorFromEmail(payload.sub);
+    // Switched on, and not signed out everywhere since this cookie was issued.
+    const accountId = await checkWebsiteSession(payload);
+
+    const actor =
+      (await actorFromEmail(payload.sub).then((found) => (found ? { ...found, profile: 'telecalling' as const } : null))) ??
+      (allowHrProfile ? await hrOfficeActor(accountId, payload.sub) : null);
 
     if (!actor) {
       // Signed in to the website admin, but not a telecalling user. A real and
@@ -135,37 +202,58 @@ export const requireActor: RequestHandler = (request, _response, next) => {
     // The cookie path proves identity but not CSRF. State-changing cookie requests
     // still go through `requireCsrf`, which is applied alongside this middleware on
     // the admin router.
-    request.actor = actor;
     request.admin = { email: payload.sub, csrf: payload.csrf };
+    request.accountId = accountId;
+    actor.permissions = await requestPermissions(request, 'telecalling');
+    actor.accountId = accountId;
+    request.actor = actor;
     next();
   })().catch((error) => {
-    logger.error('Actor resolution failed', describeError(error));
+    if (!(error instanceof HttpError)) logger.error('Actor resolution failed', describeError(error));
     next(error);
   });
 };
 
 /**
- * Requires at least `minimum`. Rank order: telecaller < supervisor < manager < admin.
+ * Requires the signed-in account to be allowed `app` (migration 042). Mounted in front of
+ * an application's website routes — `requireActor` or `requireAuth` runs first and sets
+ * `request.accountId`.
  *
- * Always applied to the route, never inferred from what the UI chose to render. The
- * mobile app and the admin app both talk to the same endpoints, and a hidden button is
- * not an access control.
+ * A 403, not a 401: the person is signed in and their session is fine; they may not open
+ * this application. A 401 would send the website to the sign-in page and straight back.
  */
-export function requireRole(minimum: EmployeeRole): RequestHandler {
-  return (request, _response, next) => {
-    if (!request.actor) {
+export function requireApp(app: AppCode): RequestHandler {
+  return tagAuth((request, _response, next) => {
+    const check =
+      typeof request.accountId === 'number'
+        ? gateAccount(request.accountId, app)
+        : request.admin?.email
+          ? gateEmail(request.admin.email, app)
+          : request.actor
+            ? gateProfile('telecaller_users', request.actor.id, app)
+            : null;
+    if (!check) {
       next(unauthorized());
       return;
     }
-
-    if (!hasRole(request.actor, minimum)) {
-      next(forbidden('You do not have permission to do that.'));
-      return;
-    }
-
-    next();
-  };
+    check
+      .then((gate) => {
+        if (gate.ok) {
+          next();
+          return;
+        }
+        const { code, message } = GATE_MESSAGES[gate.reason];
+        next(new HttpError(gate.reason === 'no_access' ? 403 : 401, message, { code }));
+      })
+      .catch(next);
+  }, 'app-access');
 }
+
+/*
+ * Role rank checks (`requireRole`) are gone: every route names the permission it needs
+ * with `requirePermission` (modules/accounts/rbac.service.ts, migration 043), always on
+ * the route, never inferred from what the UI chose to render.
+ */
 
 /**
  * Rejects a cookie-authenticated caller on routes meant only for the mobile app.

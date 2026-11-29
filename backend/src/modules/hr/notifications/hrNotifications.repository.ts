@@ -16,6 +16,9 @@ import type { Page } from '../hr.schema';
  *   request_updated, request_resolved, request_rejected
  *   document_shared, payslip_published, announcement
  *   check_in_reminder, check_out_reminder, missing_punch
+ *   permission_submitted, permission_approved, permission_rejected, permission_cancelled
+ *   added_for_you (HR raised something on the employee's behalf — migration 044)
+ *   approval_needed (a workflow task for them — migration 045; entity 'approval_task')
  */
 
 export type HrNotificationKind =
@@ -23,9 +26,16 @@ export type HrNotificationKind =
   | 'leave_approved'
   | 'leave_rejected'
   | 'leave_cancelled'
+  | 'permission_submitted'
+  | 'permission_approved'
+  | 'permission_rejected'
+  | 'permission_cancelled'
+  | 'added_for_you'
+  | 'approval_needed'
   | 'regularisation_approved'
   | 'regularisation_rejected'
   | 'request_updated'
+  | 'request_approved'
   | 'request_resolved'
   | 'request_rejected'
   | 'document_shared'

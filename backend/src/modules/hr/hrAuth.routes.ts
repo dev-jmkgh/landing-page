@@ -236,6 +236,12 @@ hrAuthRouter.post(
     const result = await registerHrUser(input);
 
     if (!result.ok) {
+      if (result.reason === 'account_password_mismatch') {
+        throw validationFailed({
+          password:
+            'This email already has a JMK account. Enter the password you already use with it.',
+        });
+      }
       throw validationFailed({
         email:
           'An account with that email address already exists. Try signing in, or contact HR.',

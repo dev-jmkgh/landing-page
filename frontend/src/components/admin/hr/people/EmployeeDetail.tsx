@@ -163,7 +163,7 @@ export function EmployeeDetail({
       const confirmed = await dialogs.confirm({
         title: `Switch off ${employee.name}'s HR access?`,
         message:
-          'They are signed out of the HR app on every device straight away.\n\nThis does NOT affect any telecalling account they hold — that is a separate login.',
+          'They are signed out of the HR app on every device straight away.\n\nTheir access to the telecaller app, if they have it, is not affected.',
         confirmLabel: 'Switch off',
         danger: true,
       });

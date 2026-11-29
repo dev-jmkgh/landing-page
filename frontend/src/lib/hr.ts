@@ -1,4 +1,5 @@
 import { adminRequest } from './api';
+import type { ApproveWorkflowResult } from './hrWorkflow';
 
 /**
  * The HR admin API.
@@ -162,6 +163,9 @@ export type Department = {
   isActive: boolean;
   /** Active, approved employees in it — the same headcount the dashboard reports. */
   employeeCount: number;
+  /** The department head (an HR employee), whom a workflow's "department head" names. */
+  headUserId: number | null;
+  headName: string | null;
 };
 
 export type Designation = {
@@ -222,6 +226,11 @@ export type HrSettings = {
    * taken by, 1 to 365.
    */
   compOffValidityDays: number;
+  /**
+   * Permission (a few hours off within a working day): the minutes each employee may take
+   * in a calendar month, pending and approved together, 0 to 2400. 0 switches it off.
+   */
+  permissionMinutesPerMonth: number;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -711,7 +720,22 @@ export type Regularisation = {
   reviewNote: string | null;
   /** Who decided — an administrator or the employee's manager. */
   reviewerName: string | null;
+  /** 'on_behalf' when HR raised it for the employee, with who did. */
+  createdVia: 'self' | 'on_behalf';
+  createdByName: string | null;
   createdAt: string;
+};
+
+/** HR raising a correction for an employee. `approveNow` needs the approve permission too. */
+export type RegularisationRaiseInput = {
+  userId: number;
+  workDate: string;
+  /** `HH:MM`, the company's wall clock; at least one of the two. */
+  checkInAt: string | null;
+  checkOutAt: string | null;
+  reason: string;
+  approveNow: boolean;
+  note?: string;
 };
 
 /**
@@ -864,16 +888,21 @@ export const peopleApi = {
       signal,
     }),
 
-  /** Creates an approved, active, verified account — the administrator vouches for it. */
+  /**
+   * Creates an approved, active, verified account — the administrator vouches for it.
+   * `existingAccount`: the person already used another JMK app, so the password set here
+   * is now theirs in every app, and their other sessions ended.
+   */
   createEmployee: (body: EmployeeCreateInput) =>
-    adminRequest<{ employee: HrEmployee }>(`${BASE}/employees`, { method: 'POST', body }).then(
-      (r) => r.employee,
-    ),
+    adminRequest<{ employee: HrEmployee; existingAccount?: boolean }>(`${BASE}/employees`, {
+      method: 'POST',
+      body,
+    }).then((r) => ({ employee: r.employee, existingAccount: r.existingAccount === true })),
 
   updateEmployee: (id: number, body: EmployeePatch) =>
     adminRequest<EmployeePatchResult>(`${BASE}/employees/${id}`, { method: 'PATCH', body }),
 
-  /** Sets a new HR app password and signs them out on every phone. Never emailed. */
+  /** Sets a new password — for every JMK app they use — and signs them out on every phone. Never emailed. */
   resetPassword: (id: number, password: string) =>
     adminRequest<{ sessionsRevoked: number }>(`${BASE}/employees/${id}/password`, {
       method: 'POST',
@@ -1061,17 +1090,28 @@ export const attendanceAdminApi = {
       (r) => r.pending,
     ),
 
+  /** Through its approval workflow: `workflow.outcome` other than `final` leaves it pending. */
   approveRegularisation: (id: number, note: string | null) =>
-    adminRequest<{ request: Regularisation }>(`${BASE}/regularisations/${id}/approve`, {
-      method: 'POST',
-      body: { note },
-    }).then((r) => r.request),
+    adminRequest<{ request: Regularisation; workflow?: ApproveWorkflowResult }>(
+      `${BASE}/regularisations/${id}/approve`,
+      { method: 'POST', body: { note } },
+    ),
 
   rejectRegularisation: (id: number, note: string | null) =>
     adminRequest<{ request: Regularisation }>(`${BASE}/regularisations/${id}/reject`, {
       method: 'POST',
       body: { note },
     }).then((r) => r.request),
+
+  /**
+   * Raises a correction for an employee. `approvalError` set means it was raised but could
+   * not be approved at once: it is waiting for a decision.
+   */
+  raiseRegularisation: (body: RegularisationRaiseInput) =>
+    adminRequest<{ request: Regularisation | null; approvalError?: string | null }>(`${BASE}/regularisations`, {
+      method: 'POST',
+      body,
+    }),
 };
 
 /* -------------------------------------------------------------------------- */

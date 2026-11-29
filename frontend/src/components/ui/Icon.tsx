@@ -210,6 +210,14 @@ const outline = {
       <path d="M12 7v5.4l3.4 2" />
     </>
   ),
+  /** A few hours away within the day — HR's Permission section. */
+  hourglass: (
+    <>
+      <path d="M6.5 3.5h11M6.5 20.5h11" />
+      <path d="M7.5 3.5v2.6c0 1.7.9 3.2 2.3 4.1L12 12l2.2-1.8c1.4-.9 2.3-2.4 2.3-4.1V3.5" />
+      <path d="M7.5 20.5v-2.6c0-1.7.9-3.2 2.3-4.1L12 12l2.2 1.8c1.4.9 2.3 2.4 2.3 4.1v2.6" />
+    </>
+  ),
   calendar: (
     <>
       <rect x="3.5" y="5" width="17" height="15.5" rx="2" />
@@ -229,6 +237,30 @@ const outline = {
     </>
   ),
   menu: <path d="M3.5 6.5h17M3.5 12h17M3.5 17.5h17" />,
+  /** The admin Home: a house. */
+  home: (
+    <>
+      <path d="M3.5 11 12 4l8.5 7" />
+      <path d="M5.5 9.5V19a1 1 0 0 0 1 1H10v-5.5h4V20h3.5a1 1 0 0 0 1-1V9.5" />
+    </>
+  ),
+  /** Carousel controls: a single chevron each way. */
+  chevronLeft: <path d="m14.5 6-6 6 6 6" />,
+  chevronRight: <path d="m9.5 6 6 6-6 6" />,
+  /** The app switcher: a 3×3 grid of squares, as people know it from other suites. */
+  apps: (
+    <>
+      <rect x="4" y="4" width="3.5" height="3.5" rx="0.8" />
+      <rect x="10.25" y="4" width="3.5" height="3.5" rx="0.8" />
+      <rect x="16.5" y="4" width="3.5" height="3.5" rx="0.8" />
+      <rect x="4" y="10.25" width="3.5" height="3.5" rx="0.8" />
+      <rect x="10.25" y="10.25" width="3.5" height="3.5" rx="0.8" />
+      <rect x="16.5" y="10.25" width="3.5" height="3.5" rx="0.8" />
+      <rect x="4" y="16.5" width="3.5" height="3.5" rx="0.8" />
+      <rect x="10.25" y="16.5" width="3.5" height="3.5" rx="0.8" />
+      <rect x="16.5" y="16.5" width="3.5" height="3.5" rx="0.8" />
+    </>
+  ),
   close: <path d="m6 6 12 12M18 6 6 18" />,
   chevronDown: <path d="m6 9.5 6 6 6-6" />,
   search: (

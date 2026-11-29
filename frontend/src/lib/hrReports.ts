@@ -363,10 +363,12 @@ export const HR_AUDIT_ENTITY_LABELS: Record<string, string> = {
   hr_attendance: 'Attendance day',
   hr_regularisation: 'Attendance correction',
   hr_leave_request: 'Leave request',
+  hr_permission_request: 'Permission request',
   hr_leave_type: 'Leave type',
   hr_leave_allocation: 'Leave allocation',
   hr_holiday: 'Holiday',
   hr_request: 'HR request',
+  hr_request_type: 'Request type',
   hr_document: 'Document',
   hr_announcement: 'Announcement',
   hr_payroll_run: 'Pay period',
@@ -400,6 +402,7 @@ export const HR_AUDIT_ACTION_GROUPS: Array<{ label: string; actions: Array<[stri
     actions: [
       ['hr_attendance_corrected', 'Day corrected by an administrator'],
       ['hr_attendance_exception_reviewed', 'Flagged punch reviewed'],
+      ['hr_regularisation_created_on_behalf', 'Correction raised for an employee'],
       ['hr_regularisation_approved', 'Correction approved'],
       ['hr_regularisation_rejected', 'Correction rejected'],
     ],
@@ -407,6 +410,7 @@ export const HR_AUDIT_ACTION_GROUPS: Array<{ label: string; actions: Array<[stri
   {
     label: 'Leave and holidays',
     actions: [
+      ['hr_leave_created_on_behalf', 'Leave applied for an employee'],
       ['hr_leave_approved', 'Leave approved'],
       ['hr_leave_rejected', 'Leave rejected'],
       ['hr_leave_type_created', 'Leave type created'],
@@ -419,12 +423,24 @@ export const HR_AUDIT_ACTION_GROUPS: Array<{ label: string; actions: Array<[stri
     ],
   },
   {
+    label: 'Permission',
+    actions: [
+      ['hr_permission_created_on_behalf', 'Permission added for an employee'],
+      ['hr_permission_approved', 'Permission approved'],
+      ['hr_permission_rejected', 'Permission rejected'],
+    ],
+  },
+  {
     label: 'Requests, documents and announcements',
     actions: [
+      ['hr_request_created_on_behalf', 'Request raised for an employee'],
       ['hr_request_in_progress', 'Request picked up'],
       ['hr_request_resolved', 'Request resolved'],
       ['hr_request_rejected', 'Request rejected'],
       ['hr_request_commented', 'Request comment'],
+      ['hr_request_type_created', 'Request type created'],
+      ['hr_request_type_updated', 'Request type changed'],
+      ['hr_request_type_deleted', 'Request type deleted'],
       ['hr_document_shared', 'Document shared'],
       ['hr_document_downloaded', 'Document downloaded'],
       ['hr_document_removed', 'Document removed'],

@@ -1,18 +1,15 @@
 import type { Metadata } from 'next';
-import { AdminIndexRedirect } from '@/components/admin/AdminIndexRedirect';
+import { HomeApp } from '@/components/admin/home/HomeApp';
 
 export const metadata: Metadata = {
-  title: 'Admin',
+  title: 'Home',
   robots: { index: false, follow: false, nocache: true },
 };
 
 /**
- * `/admin/` itself.
- *
- * There was no page here, so the most obvious URL anyone would type returned a 404 and
- * the real entry points had to be known in advance. This sends visitors to the
- * telecalling dashboard, or to sign in if they have no session.
+ * `/admin/` itself: Home — what needs the person now, their most-used pages and their
+ * apps. Signed out, it sends them to sign in; with only My HR, on to My HR.
  */
 export default function AdminIndexPage() {
-  return <AdminIndexRedirect />;
+  return <HomeApp />;
 }

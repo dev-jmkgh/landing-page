@@ -108,7 +108,7 @@ export function ResetPasswordDialog({
   if (done) {
     const signedOut =
       done.sessionsRevoked > 0
-        ? `${firstName} was signed out of the HR app on ${done.sessionsRevoked === 1 ? 'one device' : `${done.sessionsRevoked} devices`}.`
+        ? `${firstName} was signed out on ${done.sessionsRevoked === 1 ? 'one device' : `${done.sessionsRevoked} devices`}.`
         : `${firstName} was not signed in anywhere.`;
     return (
       <PasswordSetDialog
@@ -138,8 +138,8 @@ export function ResetPasswordDialog({
       onCancel={onClose}
     >
       <p className="dialog__text">
-        Type a new password for the HR app, or generate one. {firstName} is signed out on every phone straight
-        away and signs in again with this password.
+        Type a new password, or generate one. It becomes their password for every JMK app they use. {firstName}{' '}
+        is signed out on every phone straight away and signs in again with this password.
       </p>
       <div className="tc-confirm-dialog__field">
         <TextField

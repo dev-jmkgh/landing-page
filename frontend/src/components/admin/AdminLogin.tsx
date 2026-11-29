@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import { FormAlert, SubmitButton, TextField } from '@/components/forms/Fields';
 import { ApiError, adminApi } from '@/lib/api';
@@ -31,11 +32,11 @@ export function AdminLogin({ onSuccess }: { onSuccess: (email: string) => void }
     } catch (error) {
       setFormError(
         error instanceof ApiError && error.status === 401
-          ? // An HR app account's own credentials: the server says where they work.
-            error.code === 'hr_app_account'
-            ? error.message
-            : 'Incorrect email or password.'
-          : error instanceof ApiError
+          ? 'Incorrect email or password.'
+          : // `no_website_access`: the password was right but nothing here is theirs (a
+            // telecaller, say). The server's sentence says where their work is. A switched-
+            // off account is a 403 with its own sentence too.
+            error instanceof ApiError
             ? error.message
             : 'Sign in failed. Please try again.',
       );
@@ -58,10 +59,7 @@ export function AdminLogin({ onSuccess }: { onSuccess: (email: string) => void }
           fetchPriority="high"
         />
 
-        <h1 className="admin-login__title">Admin sign in</h1>
-        <p className="admin-login__lede">
-          Restricted area. Enquiries and applications are only visible to authorised staff.
-        </p>
+        <h1 className="admin-login__title admin-login__title--alone">Sign in</h1>
 
         <form className="form" onSubmit={handleSubmit} noValidate>
           {formError ? <FormAlert variant="error">{formError}</FormAlert> : null}
@@ -91,6 +89,12 @@ export function AdminLogin({ onSuccess }: { onSuccess: (email: string) => void }
             Sign in
           </SubmitButton>
         </form>
+
+        <p className="admin-login__aside">
+          <Link href={`/admin/forgot-password/${email.trim() ? `?email=${encodeURIComponent(email.trim())}` : ''}`}>
+            Forgot password?
+          </Link>
+        </p>
       </div>
     </div>
   );

@@ -71,6 +71,7 @@ export function HrRequestsPanel({ onUnauthorized }: { onUnauthorized: () => void
           counts={counts}
           refreshKey={refreshKey}
           onOpen={open}
+          onRaised={() => void refreshCounts()}
           onUnauthorized={onUnauthorized}
         />
       </div>

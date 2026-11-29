@@ -28,10 +28,10 @@ import { useOrgLists } from './people/useOrgLists';
  *
  * WHY IT IS NOT THE TELECALLING EMPLOYEES SCREEN
  * ----------------------------------------------
- * HR accounts are a different table with different roles (backend migration 017). The
- * same person can hold a telecalling account AND an HR account, on the same email, with
- * different passwords — which is the point, since a telecaller also takes leave. Folding
- * both into one screen would mean one row standing for two accounts whose states move
+ * HR profiles are a different table with different roles (backend migration 017). The
+ * same person can hold a telecalling profile AND an HR profile — one JMK account, one
+ * email and password (migration 040) — since a telecaller also takes leave. Folding both
+ * into one screen would mean one row standing for two profiles whose states move
  * independently: approving here does not approve there, and deactivating here does not
  * touch their lead access.
  *
@@ -213,11 +213,13 @@ export function HrEmployeesPanel({ onUnauthorized }: { onUnauthorized: () => voi
           departments={org.departments}
           designations={org.designations}
           onClose={() => setAdding(false)}
-          onCreated={(employee) => {
+          onCreated={(employee, existingAccount) => {
             setAdding(false);
             setTab('directory');
             setNotice(
-              `${employee.name} added (${employee.employeeCode}). They can sign in to the HR app now with the password you set — give it to them directly; it cannot be retrieved later.`,
+              existingAccount
+                ? `${employee.name} added (${employee.employeeCode}). They already had a JMK account, so the password you set is now their password for every JMK app, and they have been signed out of the others. Give it to them directly; it cannot be retrieved later.`
+                : `${employee.name} added (${employee.employeeCode}). They can sign in to the HR app now with the password you set — give it to them directly; it cannot be retrieved later.`,
             );
             changed();
           }}

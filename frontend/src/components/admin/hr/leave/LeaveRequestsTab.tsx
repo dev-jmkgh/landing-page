@@ -19,6 +19,8 @@ import {
   type LeaveType,
 } from '@/lib/hrLeave';
 import { DateTimeCell, EmptyPanel, Pager, Tag, TableSkeleton } from '../../telecalling/shared';
+import { AddedBy, PanelNoticeAlert, useHrCan, type PanelNotice } from '../onbehalf/shared';
+import { ApplyLeaveDialog } from './ApplyLeaveDialog';
 import { LeaveRequestDialog, type LeaveDecisionIntent } from './LeaveRequestDialog';
 import { isAbort, pageCount, readFailure } from './shared';
 
@@ -63,8 +65,12 @@ export function LeaveRequestsTab({
   const [data, setData] = useState<HrPaginated<LeaveRequest> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<PanelNotice | null>(null);
   const [open, setOpen] = useState<{ request: LeaveRequest; intent: LeaveDecisionIntent } | null>(null);
+  const [applying, setApplying] = useState(false);
+
+  const can = useHrCan();
+  const canApply = can('hrm.leave.create');
 
   const abort = useRef<AbortController | null>(null);
 
@@ -146,13 +152,25 @@ export function LeaveRequestsTab({
   const handleDecided = useCallback(
     (_decided: LeaveRequest, message: string) => {
       setOpen(null);
-      setNotice(message);
+      setNotice({ variant: 'success', text: message });
       onCountChanged();
       // Reloaded rather than patched: on the Pending filter the row leaves the list.
       void load();
     },
     [load, onCountChanged],
   );
+
+  const handleApplied = useCallback(
+    (_applied: LeaveRequest, next: PanelNotice) => {
+      setApplying(false);
+      setNotice(next);
+      onCountChanged();
+      void load();
+    },
+    [load, onCountChanged],
+  );
+
+  const activeTypes = useMemo(() => (types ?? []).filter((type) => type.isActive), [types]);
 
   const filtered = typeId !== 'all' || from !== '' || to !== '' || debounced !== '';
 
@@ -282,6 +300,21 @@ export function LeaveRequestsTab({
             <Icon name="refresh" size={16} />
             Refresh
           </button>
+
+          {canApply ? (
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={types === null}
+              onClick={() => {
+                setNotice(null);
+                setApplying(true);
+              }}
+            >
+              <Icon name="add" size={16} />
+              Apply for an employee
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -299,7 +332,7 @@ export function LeaveRequestsTab({
       )}
 
       {error ? <FormAlert variant="error">{error}</FormAlert> : null}
-      {notice ? <FormAlert variant="success">{notice}</FormAlert> : null}
+      <PanelNoticeAlert notice={notice} />
 
       {data === null ? (
         loading ? (
@@ -340,6 +373,7 @@ export function LeaveRequestsTab({
                       }
                     >
                       <span className="tc-muted tc-mono">{row.employeeCode}</span>
+                      <AddedBy via={row.createdVia} name={row.createdByName} />
                     </CellStack>
                   ),
                 },
@@ -491,6 +525,16 @@ export function LeaveRequestsTab({
           intent={open.intent}
           onClose={closeDialog}
           onDecided={handleDecided}
+          onUnauthorized={onUnauthorized}
+        />
+      ) : null}
+
+      {applying ? (
+        <ApplyLeaveDialog
+          types={activeTypes}
+          canApprove={can('hrm.leave.approve')}
+          onClose={() => setApplying(false)}
+          onApplied={handleApplied}
           onUnauthorized={onUnauthorized}
         />
       ) : null}

@@ -10,6 +10,7 @@ import { startHrScheduler, type HrScheduler } from './modules/hr/scheduler/hrSch
 import { startStockbotScheduler, type StockbotScheduler } from './modules/stockbot/stockbot.scheduler';
 import { ensureStorageReady, storageReport } from './services/storage';
 import { verifyMailer } from './services/mailer';
+import { diskSummary, startDiskWatch, type DiskWatch } from './services/diskWatch';
 import { describeError, logger } from './utils/logger';
 
 /**
@@ -85,8 +86,17 @@ async function start(): Promise<void> {
     : null;
   if (!config.stockbot.schedulerEnabled) logger.info('Stock bot scheduler', { scheduler: 'off' });
 
+  /*
+   * The free-disk-space alarm: emails the developer (SERVER_ALERT_EMAIL) while there is still time to act. A full
+   * disk stopped MySQL and took everything down for hours in November 2026. Same rules as
+   * the schedulers: only here, a per-process switch, never throws.
+   */
+  logger.info('Disk space at start', (await diskSummary()) ?? { reading: 'unavailable' });
+  const diskWatch: DiskWatch | null = config.diskWatch.enabled ? startDiskWatch() : null;
+
   const shutdown = (signal: string) => {
     logger.info(`Received ${signal}, shutting down`);
+    diskWatch?.stop();
 
     // Stop scheduling at once; a report already being sent is allowed to finish, within
     // the hard exit below, before the pool it writes its outcome through is closed.

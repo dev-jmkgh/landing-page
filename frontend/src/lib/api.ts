@@ -311,6 +311,17 @@ export type ApplicationResponse = SubmissionResponse;
 export const api = {
   health: () => request<{ status: string }>('/health'),
 
+  /**
+   * Forgotten passwords. The password is the person's JMK account's, shared by the
+   * website and both phone apps, so this one pair of calls resets it everywhere.
+   * `forgotPassword` answers the same for any address.
+   */
+  forgotPassword: (email: string) =>
+    request<{ message: string }>('/auth/password/forgot', { method: 'POST', body: { email } }),
+
+  resetPassword: (email: string, code: string, password: string) =>
+    request<{ message: string }>('/auth/password/reset', { method: 'POST', body: { email, code, password } }),
+
   submitEnquiry: (payload: EnquiryPayload, signal?: AbortSignal) =>
     request<EnquiryResponse>('/enquiries', { method: 'POST', body: payload, signal }),
 
@@ -347,6 +358,36 @@ export type ResumeUploadTicket =
       headers: Record<string, string>;
       expiresInSeconds: number;
     };
+
+/** One JMK application the signed-in person can open, for the app switcher. */
+export type AppCode = 'hrm' | 'telecalling' | 'enquiries';
+export type LauncherApp = {
+  code: AppCode;
+  name: string;
+  description: string | null;
+  /** Where it opens on this website, e.g. `/admin/hr/`. */
+  path: string;
+  icon: string | null;
+};
+
+/**
+ * The signed-in person's own HR profile, when they have one: what the website's "My HR"
+ * pages act as (phase 7). `isManager`: they decide for a team.
+ */
+export type SelfServiceHr = { userId: number; name: string; employeeCode: string; isManager: boolean };
+
+/** What `GET /admin/auth/session` answers. */
+export type AdminSessionInfo = {
+  email: string;
+  csrfToken?: string;
+  apps?: LauncherApp[];
+  canManageAccess?: boolean;
+  canManageRoles?: boolean;
+  /** Every permission the person holds, for the sidebar (migration 043). */
+  permissions?: string[];
+  /** HR self-service: the person's HR profile, or null when they have none. */
+  selfService?: { hr: SelfServiceHr | null };
+};
 
 export type EnquiryStatus = 'new' | 'contacted' | 'in_progress' | 'closed';
 export type ApplicationStatus = 'new' | 'reviewing' | 'shortlisted' | 'rejected' | 'hired';
@@ -429,10 +470,13 @@ export const adminApi = {
     }),
 
   session: (signal?: AbortSignal) =>
-    request<{ email: string; csrfToken?: string }>('/admin/auth/session', {
-      authenticated: true,
-      signal,
-    }).then((session) => {
+    request<AdminSessionInfo>(
+      '/admin/auth/session',
+      {
+        authenticated: true,
+        signal,
+      },
+    ).then((session) => {
       rememberCsrfToken(session.csrfToken);
       return session;
     }),

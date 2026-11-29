@@ -1,5 +1,5 @@
 import type { PoolConnection } from 'mysql2/promise';
-import { execute, query, queryOne, type RowDataPacket } from '../../../db/pool';
+import { execute, query, queryOne, type ResultSetHeader, type RowDataPacket } from '../../../db/pool';
 import { historyFor } from '../attendance/attendance.service';
 import type { AttendanceDay } from '../attendance/attendance.schema';
 import type { Page } from '../hr.schema';
@@ -24,6 +24,8 @@ interface DepartmentRow extends RowDataPacket {
   code: string | null;
   is_active: number;
   employee_count: number;
+  head_user_id: number | null;
+  head_name: string | null;
 }
 
 /*
@@ -33,11 +35,12 @@ interface DepartmentRow extends RowDataPacket {
  * deactivated account is not one any more.
  */
 const DEPARTMENT_SELECT = `
-  SELECT d.id, d.name, d.code, d.is_active,
+  SELECT d.id, d.name, d.code, d.is_active, d.head_user_id, h.name AS head_name,
          (SELECT COUNT(*) FROM hr_users u
            WHERE u.department_id = d.id AND u.is_active = 1 AND u.approval_status = 'approved')
            AS employee_count
     FROM hr_departments d
+    LEFT JOIN hr_users h ON h.id = d.head_user_id
 `;
 
 function toDepartment(row: DepartmentRow): Department {
@@ -47,7 +50,14 @@ function toDepartment(row: DepartmentRow): Department {
     code: row.code,
     isActive: Number(row.is_active) === 1,
     employeeCount: Number(row.employee_count ?? 0),
+    headUserId: row.head_user_id === null ? null : Number(row.head_user_id),
+    headName: row.head_name,
   };
+}
+
+/** Names (or clears) a department's head. */
+export async function setDepartmentHead(id: number, headUserId: number | null): Promise<void> {
+  await execute('UPDATE hr_departments SET head_user_id = ? WHERE id = ?', [headUserId, id]);
 }
 
 /** Every department. A bounded list — an organisation has tens, not thousands. */
@@ -251,6 +261,8 @@ export async function hrEmailTaken(email: string): Promise<boolean> {
 }
 
 export type EmployeeInsert = {
+  /** The person's JMK account (migration 040), claimed in the same transaction. */
+  accountId: number;
   employeeCode: string;
   name: string;
   email: string;
@@ -272,15 +284,16 @@ export type EmployeeInsert = {
  * explicitly for the same reason signup writes them — they are the access boundary and
  * must not depend on a column default.
  */
-export async function insertEmployee(input: EmployeeInsert): Promise<number> {
-  const result = await execute(
+export async function insertEmployee(connection: PoolConnection, input: EmployeeInsert): Promise<number> {
+  const [result] = await connection.execute<ResultSetHeader>(
     `INSERT INTO hr_users
-       (employee_code, name, email, phone, password_hash, role,
+       (account_id, employee_code, name, email, phone, password_hash, role,
         is_active, approval_status, email_verified_at, approved_by, approved_at, registered_at,
         department_id, designation_id, manager_id, joining_date,
         employment_type, employment_status)
-     VALUES (?, ?, ?, ?, ?, ?, 1, 'approved', NOW(), ?, NOW(), NOW(), ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'approved', NOW(), ?, NOW(), NOW(), ?, ?, ?, ?, ?, ?)`,
     [
+      input.accountId,
       input.employeeCode,
       input.name,
       input.email,

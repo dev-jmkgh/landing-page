@@ -3,9 +3,9 @@ import { withTransaction } from '../../../db/pool';
 import { badRequest, forbidden, notFound } from '../../../utils/httpError';
 import { logger } from '../../../utils/logger';
 import { createReference } from '../../../utils/text';
+import { can } from '../../accounts/rbac.service';
 import {
   canActOnOwner,
-  hasRole,
   ownershipScope,
   type Actor,
   type OwnershipScope,
@@ -203,7 +203,7 @@ export async function createLead(
    * someone who intended to work it themselves.
    */
   let assignedTo: number | null;
-  if (!hasRole(actor, 'supervisor')) {
+  if (!can(actor, 'telecalling.leads.assign')) {
     assignedTo = actor.id;
   } else if (input.assignedTo === undefined) {
     assignedTo = actor.id;
@@ -1076,9 +1076,9 @@ function leadViewerFor(actor: Actor): LeadViewer {
     role: actor.role,
     // GET /recordings/:id/audio and POST /leads/:id/archive are manager and above;
     // DELETE /leads/:id is admin only.
-    canPlayRecordings: hasRole(actor, 'manager'),
-    canArchive: hasRole(actor, 'manager'),
-    canDelete: hasRole(actor, 'admin'),
+    canPlayRecordings: can(actor, 'telecalling.recordings.play'),
+    canArchive: can(actor, 'telecalling.leads.archive'),
+    canDelete: can(actor, 'telecalling.leads.delete'),
   };
 }
 
@@ -1177,7 +1177,7 @@ export async function assertCanWriteLead(id: number, actor: Actor): Promise<void
 
 /** Used by the routes that need to distinguish "cannot" from "does not exist". */
 export function forbidUnlessSupervisor(actor: Actor): void {
-  if (!hasRole(actor, 'supervisor')) {
+  if (!can(actor, 'telecalling.leads.view_all')) {
     throw forbidden('You do not have permission to do that.');
   }
 }

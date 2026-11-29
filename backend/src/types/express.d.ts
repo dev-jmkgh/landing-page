@@ -12,6 +12,14 @@ declare global {
       };
 
       /**
+       * The JMK account behind whichever credential the request carried (migration 040),
+       * set by `requireAuth`, `requireActor` and `requireHrActor` once the account has
+       * passed its check: switched on, session current. Null for the root administrator
+       * signed in from the environment with no account. `requireApp` reads it.
+       */
+      accountId?: number | null;
+
+      /**
        * Populated by `requireActor` for telecalling routes.
        *
        * Deliberately separate from `admin`: that one identifies whoever can read

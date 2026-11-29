@@ -15,8 +15,17 @@ import {
   type HrPaginated,
   type Regularisation,
 } from '@/lib/hr';
+import {
+  approvesOnlyAStage,
+  describePartialApproval,
+  workflowRefusal,
+  type WorkflowView,
+} from '@/lib/hrWorkflow';
 import { EmptyPanel, Pager, Tag, TableSkeleton } from '../telecalling/shared';
+import { RaiseCorrectionDialog } from './attendance/RaiseCorrectionDialog';
+import { AddedBy, PanelNoticeAlert, useHrCan, type PanelNotice } from './onbehalf/shared';
 import { isAbort } from './people/shared';
+import { WorkflowProgress } from './workflow/WorkflowProgress';
 
 /**
  * Attendance corrections employees have asked for, one page at a time.
@@ -64,8 +73,10 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
   const [pending, setPending] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<PanelNotice | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [raising, setRaising] = useState(false);
+  const can = useHrCan();
   /*
    * The request being decided, in a dialog on the page. Not the browser's confirm() and
    * prompt(): a browser told to stop showing a page's dialogs (or an embedded view) makes
@@ -74,6 +85,10 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
   const [deciding, setDeciding] = useState<{ item: Regularisation; action: 'approve' | 'reject' } | null>(null);
   const [note, setNote] = useState('');
   const [dialogError, setDialogError] = useState<string | null>(null);
+  /* The request's approval workflow, shown in the decide dialog. */
+  const [workflow, setWorkflow] = useState<WorkflowView | null | undefined>(undefined);
+  const [progressKey, setProgressKey] = useState(0);
+  const stageOnly = deciding?.action === 'approve' && approvesOnlyAStage(workflow);
 
   const abort = useRef<AbortController | null>(null);
 
@@ -129,6 +144,7 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
   const approve = (item: Regularisation) => {
     setNotice(null);
     setDialogError(null);
+    setWorkflow(undefined);
     setDeciding({ item, action: 'approve' });
   };
 
@@ -136,6 +152,7 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
     setNotice(null);
     setDialogError(null);
     setNote('');
+    setWorkflow(undefined);
     setDeciding({ item, action: 'reject' });
   };
 
@@ -153,18 +170,38 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
     setDialogError(null);
     setError(null);
     try {
-      if (action === 'approve') await attendanceAdminApi.approveRegularisation(item.id, null);
-      else await attendanceAdminApi.rejectRegularisation(item.id, trimmed || null);
+      let partial: string | null = null;
+      if (action === 'approve') {
+        const result = await attendanceAdminApi.approveRegularisation(item.id, null);
+        const outcome = result.workflow?.outcome;
+        // One stage passed: nothing is written yet, the request waits for the next approver.
+        if (outcome === 'stage' || outcome === 'waiting') {
+          partial = await describePartialApproval('regularisation', item.id, outcome);
+        }
+      } else await attendanceAdminApi.rejectRegularisation(item.id, trimmed || null);
       setDeciding(null);
       setNotice(
-        action === 'approve'
-          ? `${item.employeeName}'s attendance for ${formatDate(item.workDate)} has been corrected.`
-          : `${item.employeeName}'s correction was rejected.`,
+        partial
+          ? { variant: 'info', text: `${item.employeeName}'s correction for ${formatDate(item.workDate)}: ${partial}` }
+          : {
+              variant: 'success',
+              text:
+                action === 'approve'
+                  ? `${item.employeeName}'s attendance for ${formatDate(item.workDate)} has been corrected.`
+                  : `${item.employeeName}'s correction was rejected.`,
+            },
       );
       await load();
       await refreshCount();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) return onUnauthorized();
+      // Waiting for someone else, or their own request: the workflow's own sentence.
+      const refusal = workflowRefusal(caught);
+      if (refusal) {
+        setDialogError(refusal);
+        setProgressKey((key) => key + 1);
+        return;
+      }
       if (caught instanceof ApiError && caught.status === 403) {
         setDialogError('Only an administrator can decide corrections.');
         return;
@@ -210,11 +247,25 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
             <Icon name="refresh" size={16} />
             Refresh
           </button>
+
+          {can('hrm.corrections.create') ? (
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => {
+                setNotice(null);
+                setRaising(true);
+              }}
+            >
+              <Icon name="add" size={16} />
+              Raise for an employee
+            </button>
+          ) : null}
         </div>
       </div>
 
       {error ? <FormAlert variant="error">{error}</FormAlert> : null}
-      {notice ? <FormAlert variant="success">{notice}</FormAlert> : null}
+      <PanelNoticeAlert notice={notice} />
 
       {data === null ? (
         loading ? (
@@ -246,6 +297,7 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
                   render: (row) => (
                     <CellStack primary={row.employeeName ?? '—'}>
                       <span className="tc-muted tc-mono">{row.employeeCode}</span>
+                      <AddedBy via={row.createdVia} name={row.createdByName} />
                     </CellStack>
                   ),
                 },
@@ -339,7 +391,7 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
               ? `Approve ${deciding.item.employeeName}'s correction?`
               : `Reject ${deciding.item.employeeName}'s correction?`
           }
-          confirmLabel={deciding.action === 'approve' ? 'Approve' : 'Reject'}
+          confirmLabel={deciding.action === 'approve' ? (stageOnly ? 'Approve this stage' : 'Approve') : 'Reject'}
           busyLabel={deciding.action === 'approve' ? 'Approving…' : 'Rejecting…'}
           danger={deciding.action === 'reject'}
           busy={busyId === deciding.item.id}
@@ -354,8 +406,25 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
             {timeOf(deciding.item.requestedCheckOutAt)}
           </p>
           {deciding.item.reason ? <p className="dialog__text tc-muted">“{deciding.item.reason}”</p> : null}
+          {deciding.item.createdVia === 'on_behalf' ? (
+            <p className="dialog__text">
+              <AddedBy via={deciding.item.createdVia} name={deciding.item.createdByName} />
+            </p>
+          ) : null}
+          <WorkflowProgress
+            recordType="regularisation"
+            recordId={deciding.item.id}
+            refreshKey={progressKey}
+            compact
+            onView={setWorkflow}
+            onUnauthorized={onUnauthorized}
+          />
           {deciding.action === 'approve' ? (
-            <p className="dialog__text">This writes the attendance for that day.</p>
+            <p className="dialog__text">
+              {stageOnly
+                ? 'This approves the current stage only. The attendance is written when the last stage approves.'
+                : 'This writes the attendance for that day.'}
+            </p>
           ) : (
             <div className="tc-confirm-dialog__field">
               <TextAreaField
@@ -370,6 +439,20 @@ export function HrCorrectionsPanel({ onUnauthorized }: { onUnauthorized: () => v
             </div>
           )}
         </ConfirmDialog>
+      ) : null}
+
+      {raising ? (
+        <RaiseCorrectionDialog
+          canApprove={can('hrm.corrections.approve')}
+          onClose={() => setRaising(false)}
+          onRaised={(_request, next) => {
+            setRaising(false);
+            setNotice(next);
+            void load();
+            void refreshCount();
+          }}
+          onUnauthorized={onUnauthorized}
+        />
       ) : null}
     </>
   );

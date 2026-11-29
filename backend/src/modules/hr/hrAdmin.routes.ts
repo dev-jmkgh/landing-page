@@ -3,7 +3,6 @@ import { z } from 'zod';
 import {
   requireActor,
   requireCsrfForCookieSession,
-  requireRole,
 } from '../../middleware/actor';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody, validateQuery } from '../../middleware/validate';
@@ -20,6 +19,7 @@ import {
   setHrUserActive,
 } from './hr.repository';
 import { revokeAllHrSessions } from './hrAuth.service';
+import { requirePermission } from '../accounts/rbac.service';
 
 /**
  * Administration of HR accounts, mounted at `/api/admin/hr`.
@@ -29,7 +29,7 @@ import { revokeAllHrSessions } from './hrAuth.service';
  * The HR app cannot touch telecalling, and nothing in `/api/hr` can. But an
  * ADMINISTRATOR manages both products, and there is one admin portal and one set of
  * administrators — so this router authenticates with the existing admin identity
- * (`requireActor` + `requireRole('admin')`), exactly like the telecalling admin router.
+ * (`requireActor` + an `hrm.*` permission), exactly like the telecalling admin router.
  *
  * That is the right direction for the dependency. The separation migration 017
  * establishes is that neither PRODUCT can reach the other's accounts; it was never that
@@ -55,7 +55,7 @@ function parseId(value: string | undefined): number {
 }
 
 /** A state-changing admin route: minimum role, plus CSRF for a browser cookie session. */
-const write = () => [requireRole('admin'), requireCsrfForCookieSession];
+const write = (permission: string) => [requirePermission(permission), requireCsrfForCookieSession];
 
 /* -------------------------------------------------------------------------- */
 /* The queue                                                                   */
@@ -78,7 +78,7 @@ const listQuerySchema = z.object({
  */
 hrAdminRouter.get(
   '/registrations',
-  requireRole('supervisor'),
+  requirePermission('hrm.registrations.view'),
   validateQuery(listQuerySchema),
   asyncHandler(async (_request, response) => {
     const filters = response.locals.query as z.infer<typeof listQuerySchema>;
@@ -95,7 +95,7 @@ hrAdminRouter.get(
  */
 hrAdminRouter.get(
   '/registrations/count',
-  requireRole('supervisor'),
+  requirePermission('hrm.registrations.view'),
   asyncHandler(async (_request, response) => {
     const result = await listHrUsers({ approval: 'pending', page: 1, pageSize: 1 });
     response.json({ success: true, pending: result.total });
@@ -115,7 +115,7 @@ hrAdminRouter.get(
  */
 hrAdminRouter.post(
   '/registrations/:id/approve',
-  ...write(),
+  ...write('hrm.registrations.approve'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
 
@@ -183,7 +183,7 @@ const rejectSchema = z.object({
 /** Rejects an HR registration. ADMIN ONLY. */
 hrAdminRouter.post(
   '/registrations/:id/reject',
-  ...write(),
+  ...write('hrm.registrations.approve'),
   validateBody(rejectSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -227,7 +227,7 @@ const activeSchema = z.object({ active: z.boolean() });
  */
 hrAdminRouter.post(
   '/users/:id/active',
-  ...write(),
+  ...write('hrm.registrations.approve'),
   validateBody(activeSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);

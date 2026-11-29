@@ -1,11 +1,32 @@
 import crypto from 'node:crypto';
 import type { RequestHandler } from 'express';
 import { config } from '../config/env';
-import { forbidden, unauthorized } from '../utils/httpError';
-import { verifySession } from '../modules/admin/auth.service';
+import { forbidden, HttpError, unauthorized } from '../utils/httpError';
+import { verifySession, type SessionPayload } from '../modules/admin/auth.service';
+import { GATE_MESSAGES, gateAccount, gateEmail } from '../modules/accounts/access.service';
+import { tagAuth } from '../routeCatalogue';
+
+/**
+ * Checks a valid website session against its account (migration 042): still switched
+ * on, and not signed out everywhere since the cookie was issued (a password change,
+ * reset or switch-off bumps the account's session version). Returns the account id, or
+ * null for the root administrator signed in from the environment with no account.
+ *
+ * A failure is a 401, so the website sends the person to sign in — where a switched-off
+ * account is told so.
+ */
+export async function checkWebsiteSession(payload: SessionPayload): Promise<number | null> {
+  const gate =
+    payload.acc !== undefined ? await gateAccount(payload.acc, null, payload.sv) : await gateEmail(payload.sub, null);
+  if (!gate.ok) {
+    const { code, message } = GATE_MESSAGES[gate.reason];
+    throw new HttpError(401, message, { code });
+  }
+  return gate.accountId;
+}
 
 /** Rejects the request unless it carries a valid admin session cookie. */
-export const requireAuth: RequestHandler = (request, _response, next) => {
+export const requireAuth: RequestHandler = tagAuth((request, _response, next) => {
   const token = request.cookies?.[config.admin.sessionCookieName];
 
   if (typeof token !== 'string' || token.length === 0) {
@@ -20,9 +41,14 @@ export const requireAuth: RequestHandler = (request, _response, next) => {
     return;
   }
 
-  request.admin = { email: payload.sub, csrf: payload.csrf };
-  next();
-};
+  checkWebsiteSession(payload)
+    .then((accountId) => {
+      request.admin = { email: payload.sub, csrf: payload.csrf };
+      request.accountId = accountId;
+      next();
+    })
+    .catch(next);
+}, 'website');
 
 function timingSafeEqual(a: string, b: string): boolean {
   const bufferA = Buffer.from(a, 'utf8');

@@ -22,6 +22,8 @@ function build(options: {
    * their colleagues.
    */
   keyBy?: (request: Parameters<NonNullable<Options['keyGenerator']>>[0]) => string;
+  /** Count only refused requests (a 4xx or 5xx): for sign-in, where guessing is what is bounded. */
+  failuresOnly?: boolean;
 }): ReturnType<typeof rateLimit> {
   const handler: Options['handler'] = (request, response) => {
     logger.warn('Rate limit exceeded', {
@@ -43,6 +45,7 @@ function build(options: {
     legacyHeaders: false,
     handler,
     ...(options.keyBy ? { keyGenerator: options.keyBy } : {}),
+    ...(options.failuresOnly ? { skipSuccessfulRequests: true } : {}),
   });
 }
 
@@ -85,12 +88,19 @@ export const applicationLimiter = build({
     'You have submitted several applications in a short period. Please wait a few minutes before trying again.',
 });
 
-/** Admin sign-in, to blunt credential stuffing. */
+/**
+ * Website sign-in, to blunt credential stuffing.
+ *
+ * FAILED ATTEMPTS ONLY, since phase 7 opened the website to every account: a whole office
+ * signing in to HR self-service from one address would otherwise use up the window by
+ * mid-morning. Guessing is what this bounds, and a guess is a failure.
+ */
 export const loginLimiter = build({
   name: 'login',
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.loginMax,
   message: 'Too many sign-in attempts. Please wait before trying again.',
+  failuresOnly: true,
 });
 
 /**
@@ -219,6 +229,25 @@ export const hrSignupLimiter = build({
   max: config.rateLimit.signupMax,
   message:
     'Too many registration attempts from this network. Please wait a few minutes, or ask your administrator to create the account for you.',
+});
+
+/**
+ * Forgotten passwords, for every JMK app (`/api/auth/password/*`). Asking for a code
+ * sends an email, and entering one is a guess at a credential, so each is limited per
+ * network on its own counter; the code itself also dies after five wrong guesses.
+ */
+export const passwordResetRequestLimiter = build({
+  name: 'password-reset-request',
+  windowMs: config.rateLimit.windowMs,
+  max: config.rateLimit.passwordResetMax,
+  message: 'Too many password reset requests from this network. Please wait a few minutes and try again.',
+});
+
+export const passwordResetLimiter = build({
+  name: 'password-reset',
+  windowMs: config.rateLimit.windowMs,
+  max: config.rateLimit.passwordResetMax,
+  message: 'Too many attempts from this network. Please wait a few minutes and try again.',
 });
 
 export const hrEmailVerificationLimiter = build({

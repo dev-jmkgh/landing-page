@@ -3,7 +3,6 @@ import { z } from 'zod';
 import {
   requireActor,
   requireCsrfForCookieSession,
-  requireRole,
 } from '../../../middleware/actor';
 import { asyncHandler } from '../../../middleware/errorHandler';
 import { validateBody, validateQuery } from '../../../middleware/validate';
@@ -14,7 +13,7 @@ import {
   withTransaction,
   type RowDataPacket,
 } from '../../../db/pool';
-import { badRequest, notFound, validationFailed } from '../../../utils/httpError';
+import { HttpError, badRequest, forbidden, notFound, validationFailed } from '../../../utils/httpError';
 import { clientIp } from '../../../utils/request';
 import { recordAudit } from '../../telecalling/activity/activity.repository';
 import { calendarForUsers, companyToday, isIsoDate } from '../calendar/calendar.service';
@@ -33,12 +32,17 @@ import { dayFor, parseFlags, recomputeDayFor } from './attendance.service';
 import { ensureDaysJudged, rejudgeShiftDays } from './dayJudge';
 import { REGISTER_STATUS_FILTERS, exceptionsWhere, registerQuery } from './register.service';
 import {
-  approve as approveRegularisation,
+  MAX_BACKDATE_DAYS,
+  announceRaisedForYou,
   findById as findRegularisation,
   listQueue,
   pendingCount,
-  reject as rejectRegularisation,
+  raise as raiseRegularisation,
 } from './regularisation.service';
+import { holds, requestPermissions, requirePermission } from '../../accounts/rbac.service';
+import { creatorFrom, onBehalfTarget } from '../onBehalf';
+import { decide } from '../workflow/workflow.engine';
+import { engineActorFromOffice } from '../workflow/workflow.actor';
 
 /**
  * Attendance administration, mounted under `/api/admin/hr`.
@@ -64,7 +68,7 @@ function parseId(value: string | undefined): number {
 }
 
 /** Minimum role plus CSRF for a cookie session. Same chain the other admin routers use. */
-const write = () => [requireRole('admin'), requireCsrfForCookieSession];
+const write = (permission: string) => [requirePermission(permission), requireCsrfForCookieSession];
 
 /* -------------------------------------------------------------------------- */
 /* Work locations                                                              */
@@ -102,7 +106,7 @@ function toLocation(row: LocationRow): WorkLocation {
 
 hrAttendanceAdminRouter.get(
   '/locations',
-  requireRole('supervisor'),
+  requirePermission('hrm.workplaces.view'),
   asyncHandler(async (_request, response) => {
     const rows = await query<LocationRow>(
       `SELECT id, name, address, latitude, longitude, radius_metres, is_active
@@ -114,7 +118,7 @@ hrAttendanceAdminRouter.get(
 
 hrAttendanceAdminRouter.post(
   '/locations',
-  ...write(),
+  ...write('hrm.workplaces.manage'),
   validateBody(workLocationSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as z.infer<typeof workLocationSchema>;
@@ -159,7 +163,7 @@ hrAttendanceAdminRouter.post(
 
 hrAttendanceAdminRouter.patch(
   '/locations/:id',
-  ...write(),
+  ...write('hrm.workplaces.manage'),
   validateBody(workLocationSchema.partial()),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -273,7 +277,7 @@ function checkThresholds(fullDayMinutes: number, absentMinutes: number) {
 
 hrAttendanceAdminRouter.get(
   '/shifts',
-  requireRole('supervisor'),
+  requirePermission('hrm.workplaces.view'),
   asyncHandler(async (_request, response) => {
     const rows = await query<ShiftRow>(
       `SELECT ${SHIFT_COLUMNS} FROM hr_shifts ORDER BY is_active DESC, starts_at ASC`,
@@ -284,7 +288,7 @@ hrAttendanceAdminRouter.get(
 
 hrAttendanceAdminRouter.post(
   '/shifts',
-  ...write(),
+  ...write('hrm.workplaces.manage'),
   validateBody(shiftSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as z.infer<typeof shiftSchema>;
@@ -339,7 +343,7 @@ hrAttendanceAdminRouter.post(
 
 hrAttendanceAdminRouter.patch(
   '/shifts/:id',
-  ...write(),
+  ...write('hrm.workplaces.manage'),
   validateBody(shiftSchema.partial()),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -440,7 +444,7 @@ hrAttendanceAdminRouter.patch(
  */
 hrAttendanceAdminRouter.patch(
   '/users/:id/assignment',
-  ...write(),
+  ...write('hrm.workplaces.manage'),
   validateBody(assignmentSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -555,7 +559,7 @@ interface RegisterRow extends RowDataPacket {
  */
 hrAttendanceAdminRouter.get(
   '/attendance',
-  requireRole('supervisor'),
+  requirePermission('hrm.attendance.view'),
   validateQuery(registerQuerySchema),
   asyncHandler(async (_request, response) => {
     const filters = response.locals.query as z.infer<typeof registerQuerySchema>;
@@ -756,7 +760,7 @@ function auditSessions(day: Awaited<ReturnType<typeof dayFor>>) {
  */
 hrAttendanceAdminRouter.put(
   '/attendance/:userId/:date',
-  ...write(),
+  ...write('hrm.attendance.edit'),
   validateBody(correctionSchema),
   asyncHandler(async (request, response) => {
     const userId = parseId(request.params.userId);
@@ -1077,7 +1081,7 @@ const reviewNoteSchema = z.object({
 /** The review queue, newest day first. */
 hrAttendanceAdminRouter.get(
   '/attendance/exceptions',
-  requireRole('supervisor'),
+  requirePermission('hrm.attendance.view'),
   validateQuery(exceptionsQuerySchema),
   asyncHandler(async (_request, response) => {
     const filters = response.locals.query as z.infer<typeof exceptionsQuerySchema>;
@@ -1116,7 +1120,7 @@ hrAttendanceAdminRouter.get(
  */
 hrAttendanceAdminRouter.post(
   '/attendance/exceptions/:attendanceId/review',
-  ...write(),
+  ...write('hrm.attendance.edit'),
   validateBody(reviewNoteSchema),
   asyncHandler(async (request, response) => {
     const attendanceId = parseId(request.params.attendanceId);
@@ -1171,7 +1175,7 @@ const queueQuerySchema = z.object({
 
 hrAttendanceAdminRouter.get(
   '/regularisations',
-  requireRole('supervisor'),
+  requirePermission('hrm.corrections.view'),
   validateQuery(queueQuerySchema),
   asyncHandler(async (_request, response) => {
     const { status, page, pageSize } = response.locals.query as z.infer<typeof queueQuerySchema>;
@@ -1181,7 +1185,7 @@ hrAttendanceAdminRouter.get(
 
 hrAttendanceAdminRouter.get(
   '/regularisations/count',
-  requireRole('supervisor'),
+  requirePermission('hrm.corrections.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, pending: await pendingCount() });
   }),
@@ -1193,9 +1197,102 @@ const decisionSchema = z.object({
   note: z.string().trim().max(500).nullish().transform((v) => (v && v.length > 0 ? v : null)),
 });
 
+/** HR raising a correction for an employee: the app's form, plus who and "approve now". */
+const adminRaiseSchema = z
+  .object({
+    userId: z.coerce.number({ invalid_type_error: 'Choose an employee.' }).int().positive('Choose an employee.'),
+    workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.'),
+    checkInAt: z.string().regex(/^\d{2}:\d{2}$/, 'Use HH:MM.').nullish(),
+    checkOutAt: z.string().regex(/^\d{2}:\d{2}$/, 'Use HH:MM.').nullish(),
+    reason: z
+      .string({ required_error: 'Say why this needs correcting.' })
+      .trim()
+      .min(5, 'Say why this needs correcting.')
+      .max(500, 'Keep it to 500 characters or fewer.'),
+    /** Needs `hrm.corrections.approve` as well as `hrm.corrections.create`. */
+    approveNow: z.boolean().default(false),
+    note: z.string().trim().max(500).nullish().transform((v) => (v && v.length > 0 ? v : null)),
+  })
+  .refine((value) => Boolean(value.checkInAt) || Boolean(value.checkOutAt), {
+    message: 'Give a check-in time, a check-out time, or both.',
+    path: ['checkInAt'],
+  });
+
+const RAISE_REFUSALS = {
+  future_date: 'A correction can only be raised for today or an earlier day.',
+  too_old: `A correction can be raised at most ${MAX_BACKDATE_DAYS} days back.`,
+  already_open: 'There is already a correction waiting for a decision on that day. Decide that one instead.',
+} as const;
+
+/**
+ * Raises an attendance correction FOR an employee (migration 044). It waits for a decision
+ * like the employee's own, unless `approveNow` — which needs `hrm.corrections.approve` too,
+ * writes the corrected punches at once, and is audited as its own decision.
+ */
+hrAttendanceAdminRouter.post(
+  '/regularisations',
+  ...write('hrm.corrections.create'),
+  validateBody(adminRaiseSchema),
+  asyncHandler(async (request, response) => {
+    const { userId, approveNow, note, ...input } = request.body as z.infer<typeof adminRaiseSchema>;
+
+    if (approveNow && !holds(await requestPermissions(request, 'hrm'), 'hrm.corrections.approve')) {
+      throw forbidden('You can raise a correction for an employee, but not approve it. Leave "approve now" off.');
+    }
+    const employee = await onBehalfTarget(userId);
+    const creator = creatorFrom(request);
+
+    const raised = await raiseRegularisation(
+      userId,
+      { workDate: input.workDate, checkInAt: input.checkInAt ?? null, checkOutAt: input.checkOutAt ?? null, reason: input.reason },
+      { creator, approveNow },
+    );
+    if (!raised.ok) throw badRequest(RAISE_REFUSALS[raised.reason], { workDate: RAISE_REFUSALS[raised.reason] });
+    const id = raised.request.id;
+
+    await recordAudit({
+      actor: request.actor!,
+      action: 'hr_regularisation_created_on_behalf',
+      entityType: 'hr_regularisation',
+      entityId: id,
+      summary: `Raised an attendance correction for ${employee.name} (${employee.employeeCode}) on ${input.workDate}`,
+      meta: { userId, workDate: input.workDate, checkInAt: input.checkInAt ?? null, checkOutAt: input.checkOutAt ?? null, reason: input.reason },
+      ipAddress: clientIp(request),
+    });
+
+    let approvalError: string | null = null;
+    if (approveNow) {
+      try {
+        const step = await decide('regularisation', id, await engineActorFromOffice(request), 'approve', note);
+        if (step.outcome !== 'final') {
+          approvalError = 'Approved for this stage; it now waits for the next stage of its workflow.';
+          await announceRaisedForYou(raised.request, creator);
+        }
+        await recordAudit({
+          actor: request.actor!,
+          action: step.outcome === 'final' ? 'hr_regularisation_approved' : 'hr_workflow_stage_approved',
+          entityType: 'hr_regularisation',
+          entityId: id,
+          summary: `Approved attendance correction for ${employee.name} on ${input.workDate}, on raising it`,
+          meta: { note, onBehalf: true, outcome: step.outcome },
+          ipAddress: clientIp(request),
+        });
+      } catch (error) {
+        // Raised, but refused approval: it stays pending, HR is shown why, and the employee
+        // gets the notice the approval would have replaced.
+        if (!(error instanceof HttpError)) throw error;
+        approvalError = error.message;
+        await announceRaisedForYou(raised.request, creator);
+      }
+    }
+
+    response.status(201).json({ success: true, request: await findRegularisation(id), approvalError });
+  }),
+);
+
 hrAttendanceAdminRouter.post(
   '/regularisations/:id/approve',
-  ...write(),
+  ...write('hrm.corrections.approve'),
   validateBody(decisionSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -1204,29 +1301,32 @@ hrAttendanceAdminRouter.post(
     const existing = await findRegularisation(id);
     if (!existing) throw notFound('Request not found.');
 
-    const result = await approveRegularisation(
-      id,
-      { type: 'admin', id: request.actor!.id, name: request.actor!.name },
-      note,
-    );
-    if (!result.ok) throw badRequest('That request has already been decided.');
+    // Through its workflow (phase 6): their task, or HR's override.
+    const step = await decide('regularisation', id, await engineActorFromOffice(request), 'approve', note);
 
     await recordAudit({
       actor: request.actor!,
-      action: 'hr_regularisation_approved',
+      action: step.outcome === 'final' ? 'hr_regularisation_approved' : 'hr_workflow_stage_approved',
       entityType: 'hr_regularisation',
       entityId: id,
-      summary: `Approved attendance correction for ${existing.employeeName} on ${existing.workDate}`,
+      summary: `Approved ${step.outcome === 'final' ? '' : 'a stage of an '}attendance correction for ${existing.employeeName} on ${
+        existing.workDate
+      }`,
+      meta: step.via === 'override' ? { override: true } : null,
       ipAddress: clientIp(request),
     });
 
-    response.json({ success: true, request: await findRegularisation(id) });
+    response.json({
+      success: true,
+      request: await findRegularisation(id),
+      workflow: { outcome: step.outcome, via: step.via },
+    });
   }),
 );
 
 hrAttendanceAdminRouter.post(
   '/regularisations/:id/reject',
-  ...write(),
+  ...write('hrm.corrections.approve'),
   validateBody(decisionSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -1235,12 +1335,7 @@ hrAttendanceAdminRouter.post(
     const existing = await findRegularisation(id);
     if (!existing) throw notFound('Request not found.');
 
-    const result = await rejectRegularisation(
-      id,
-      { type: 'admin', id: request.actor!.id, name: request.actor!.name },
-      note,
-    );
-    if (!result.ok) throw badRequest('That request has already been decided.');
+    await decide('regularisation', id, await engineActorFromOffice(request), 'reject', note);
 
     await recordAudit({
       actor: request.actor!,

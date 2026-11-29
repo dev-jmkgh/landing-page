@@ -3,8 +3,10 @@ import cookieParser from 'cookie-parser';
 import express, { type Express } from 'express';
 import { config } from './config/env';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import { requireActor, requireApp, requireOfficeActor } from './middleware/actor';
 import { globalLimiter } from './middleware/rateLimit';
 import { corsMiddleware, securityHeaders } from './middleware/security';
+import { accountAuthRouter, accountsAdminRouter, rolesAdminRouter } from './modules/accounts/accounts.routes';
 import { adminRouter } from './modules/admin/admin.routes';
 import { applicationRouter } from './modules/applications/application.routes';
 import { diagnosticsRouter } from './modules/diagnostics/diagnostics.routes';
@@ -17,6 +19,12 @@ import { hrFilesRouter } from './modules/hr/files/hrFileLinks';
 import { hrLeaveRouter } from './modules/hr/leave/leave.routes';
 import { hrLeaveAdminRouter } from './modules/hr/leave/leaveAdmin.routes';
 import { hrNotificationsRouter } from './modules/hr/notifications/notifications.routes';
+import { hrOnBehalfAdminRouter } from './modules/hr/onBehalfAdmin.routes';
+import { hrHierarchyAdminRouter } from './modules/hr/hierarchy/hierarchyAdmin.routes';
+import { approvalsRouter } from './modules/hr/workflow/approvals.routes';
+import { hrWorkflowAdminRouter } from './modules/hr/workflow/workflowAdmin.routes';
+import { hrPermissionRouter } from './modules/hr/permission/permission.routes';
+import { hrPermissionAdminRouter } from './modules/hr/permission/permissionAdmin.routes';
 import { hrPayrollAdminRouter } from './modules/hr/payroll/payrollAdmin.routes';
 import { hrPayslipsRouter } from './modules/hr/payroll/payslips.routes';
 import { hrPeopleAdminRouter } from './modules/hr/people/peopleAdmin.routes';
@@ -70,6 +78,12 @@ export function createApp(): Express {
   });
 
   app.use('/api/diagnostics', diagnosticsRouter);
+  // Forgotten passwords, for every JMK app (the password is the account's).
+  app.use('/api/auth', accountAuthRouter);
+  // Application access management: which JMK apps each account may open.
+  app.use('/api/admin/accounts', accountsAdminRouter);
+  // Roles and permissions (migration 043).
+  app.use('/api/admin/roles', rolesAdminRouter);
   app.use('/api/enquiries', enquiryRouter);
   app.use('/api/applications', applicationRouter);
   // The careers form posts to /api/careers/apply, which reads better from the client
@@ -92,7 +106,9 @@ export function createApp(): Express {
    * would give every website admin a telecaller's lead list.
    */
   app.use('/api/mobile', mobileRouter);
-  app.use('/api/admin/telecalling', telecallingAdminRouter);
+  // Application access (migration 042): the telecalling pages need the Telecalling app.
+  // The phone app's token is checked inside `requireActor` itself.
+  app.use('/api/admin/telecalling', requireActor, requireApp('telecalling'), telecallingAdminRouter);
 
   /**
    * HR.
@@ -110,6 +126,8 @@ export function createApp(): Express {
   app.use('/api/hr/auth', hrAuthRouter);
   app.use('/api/hr/attendance', hrAttendanceRouter);
   app.use('/api/hr/leave', hrLeaveRouter);
+  // Permission: a few hours off within a working day (migration 044).
+  app.use('/api/hr/permissions', hrPermissionRouter);
   app.use('/api/hr/team', hrTeamRouter);
   app.use('/api/hr/requests', hrRequestsRouter);
   app.use('/api/hr/documents', hrDocumentsRouter);
@@ -123,16 +141,30 @@ export function createApp(): Express {
   app.use('/api/hr/files', hrFilesRouter);
 
   /*
+   * The approval inbox (phase 6), for everyone who approves: the HR app's token, HR
+   * self-service on the website, and the HR office — one inbox, decided one way.
+   */
+  app.use('/api/approvals', approvalsRouter);
+
+  /*
    * Two routers at one prefix, in declaration order. Express tries each in turn, so
    * `hrAdminRouter` answers the account routes and anything it does not match falls
    * through to the attendance one. Splitting by subject keeps each file about one
    * thing; sharing the prefix keeps the URL space describing the product rather than
    * the file layout.
    */
+  // Application access (migration 042): every HR admin route needs HR Management. HR staff
+  // with no telecalling profile act as their HR profile here (phase 7).
+  app.use('/api/admin/hr', requireOfficeActor, requireApp('hrm'));
   app.use('/api/admin/hr', hrAdminRouter);
+  // Reporting lines, department heads and stand-ins (phase 5); approval workflows (phase 6).
+  app.use('/api/admin/hr', hrHierarchyAdminRouter);
+  app.use('/api/admin/hr', hrWorkflowAdminRouter);
   app.use('/api/admin/hr', hrAttendanceAdminRouter);
   app.use('/api/admin/hr', hrPeopleAdminRouter);
   app.use('/api/admin/hr', hrLeaveAdminRouter);
+  app.use('/api/admin/hr', hrPermissionAdminRouter);
+  app.use('/api/admin/hr', hrOnBehalfAdminRouter);
   app.use('/api/admin/hr', hrRequestsAdminRouter);
   app.use('/api/admin/hr', hrPayrollAdminRouter);
   app.use('/api/admin/hr', hrReportsAdminRouter);

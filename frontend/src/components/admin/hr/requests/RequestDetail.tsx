@@ -6,23 +6,26 @@ import { FormAlert } from '@/components/forms/Fields';
 import { Icon } from '@/components/ui/Icon';
 import { formatDateTime } from '@/lib/telecalling';
 import {
-  HR_REQUEST_CATEGORY_LABELS,
   HR_REQUEST_STATUS_LABELS,
   HR_REQUEST_STATUS_TONE,
   hrRequestsApi,
   isActiveRequest,
   type HrRequestDetail,
 } from '@/lib/hrRequests';
+import { ApprovalProgress } from '../../me/ApprovalProgress';
 import { Tag } from '../../telecalling/shared';
 import { isAbort, readFailure } from '../leave/shared';
+import { AddedBy } from '../onbehalf/shared';
 import { ProfileDiffTable, profileChanges } from './ProfileDiff';
 import { RequestDocuments } from './RequestDocuments';
+import { AnswerList } from './RequestForm';
 import { RequestStatusCard } from './RequestStatusCard';
 import { RequestTimeline } from './RequestTimeline';
 
 /**
- * One HR request: what was asked, the conversation, the decision, and the documents
- * shared on it.
+ * One HR request: what was asked (its type's form, answered, and the details), the
+ * conversation, the decision, its approval progress when its type has approval steps, and
+ * the documents shared on it.
  *
  * Re-read from the server after every action rather than patched locally — a status
  * change also writes a timeline entry, resolving a profile update rewrites `current`,
@@ -49,6 +52,8 @@ export function RequestDetail({
   const [notice, setNotice] = useState<string | null>(null);
   /** Bumped after each action: remounts the timeline on its last page. */
   const [version, setVersion] = useState(0);
+  /** Bumped by Refresh: the approval progress is read again with the request. */
+  const [refreshTick, setRefreshTick] = useState(0);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const abort = useRef<AbortController | null>(null);
   const focusedOnce = useRef(false);
@@ -155,7 +160,7 @@ export function RequestDetail({
         {back}
         <div className="hrl-detail__identity">
           <p className="tc-dialog__eyebrow">
-            Request #{request.id} · {HR_REQUEST_CATEGORY_LABELS[request.category]}
+            Request #{request.id} · {request.typeName}
           </p>
           <h2 className="hrl-detail__title" ref={headingRef} tabIndex={-1}>
             {request.subject}
@@ -166,9 +171,18 @@ export function RequestDetail({
               {request.employeeName} <span className="tc-mono">{request.employeeCode}</span> · raised{' '}
               {formatDateTime(request.createdAt)} · last activity {formatDateTime(request.lastActivityAt)}
             </span>
+            <AddedBy via={request.createdVia} name={request.createdByName} />
           </div>
         </div>
-        <button type="button" className="btn btn--outline btn--sm" onClick={() => void load()} disabled={loading}>
+        <button
+          type="button"
+          className="btn btn--outline btn--sm"
+          onClick={() => {
+            void load();
+            setRefreshTick((value) => value + 1);
+          }}
+          disabled={loading}
+        >
           <Icon name="refresh" size={15} />
           Refresh
         </button>
@@ -185,11 +199,12 @@ export function RequestDetail({
                 What was asked
               </h3>
             </div>
+            <AnswerList answers={request.answers} />
             {request.details ? (
               <p className="tc-prewrap hrl-detail__details">{request.details}</p>
-            ) : (
+            ) : request.answers.length === 0 ? (
               <p className="tc-muted">No details beyond the subject.</p>
-            )}
+            ) : null}
           </section>
 
           {profileUpdate ? (
@@ -235,6 +250,14 @@ export function RequestDetail({
             onChanged={afterStatus}
             onUnauthorized={onUnauthorized}
           />
+          {request.hasApproval ? (
+            <ApprovalProgress
+              recordType="hr_request"
+              recordId={request.id}
+              refreshKey={version + refreshTick}
+              onUnauthorized={onUnauthorized}
+            />
+          ) : null}
           {/* Not keyed on `version`: it re-reads its own list after a share. */}
           <RequestDocuments
             request={request}

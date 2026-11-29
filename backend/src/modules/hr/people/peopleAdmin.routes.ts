@@ -3,7 +3,6 @@ import { z } from 'zod';
 import {
   requireActor,
   requireCsrfForCookieSession,
-  requireRole,
 } from '../../../middleware/actor';
 import { asyncHandler } from '../../../middleware/errorHandler';
 import { validateBody, validateQuery } from '../../../middleware/validate';
@@ -49,13 +48,14 @@ import {
 } from './people.schema';
 import { deleteEmployee, resetEmployeePassword } from './employeeAccount.service';
 import { createEmployee, updateEmployee } from './people.service';
+import { requirePermission } from '../../accounts/rbac.service';
 
 /**
  * Employee records, departments, designations and HR settings — admin portal, mounted at `/api/admin/hr`.
  *
  * Authenticates as an ADMINISTRATOR (see the note at the top of `hrAdmin.routes.ts`).
- * Reads are `requireRole('supervisor')` unless stated; writes are
- * `requireRole('admin')` plus `requireCsrfForCookieSession`. Every write is audited with
+ * Every route names its `hrm.*` permission (migration 043); writes add
+ * `requireCsrfForCookieSession`. Every write is audited with
  * an `hr_`-prefixed entity type, so the HR audit trail can be read on its own.
  */
 export const hrPeopleAdminRouter = Router();
@@ -71,7 +71,7 @@ function parseId(value: string | undefined): number {
 }
 
 /** Minimum role plus CSRF for a cookie session. Same chain the other admin routers use. */
-const write = () => [requireRole('admin'), requireCsrfForCookieSession];
+const write = (permission: string) => [requirePermission(permission), requireCsrfForCookieSession];
 
 /* -------------------------------------------------------------------------- */
 /* Departments                                                                 */
@@ -79,7 +79,7 @@ const write = () => [requireRole('admin'), requireCsrfForCookieSession];
 
 hrPeopleAdminRouter.get(
   '/departments',
-  requireRole('supervisor'),
+  requirePermission('hrm.organisation.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, items: await listDepartments() });
   }),
@@ -87,7 +87,7 @@ hrPeopleAdminRouter.get(
 
 hrPeopleAdminRouter.post(
   '/departments',
-  ...write(),
+  ...write('hrm.organisation.manage'),
   validateBody(departmentCreateSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as z.infer<typeof departmentCreateSchema>;
@@ -116,7 +116,7 @@ hrPeopleAdminRouter.post(
 
 hrPeopleAdminRouter.patch(
   '/departments/:id',
-  ...write(),
+  ...write('hrm.organisation.manage'),
   validateBody(departmentPatchSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -157,7 +157,7 @@ hrPeopleAdminRouter.patch(
 
 hrPeopleAdminRouter.get(
   '/designations',
-  requireRole('supervisor'),
+  requirePermission('hrm.organisation.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, items: await listDesignations() });
   }),
@@ -165,7 +165,7 @@ hrPeopleAdminRouter.get(
 
 hrPeopleAdminRouter.post(
   '/designations',
-  ...write(),
+  ...write('hrm.organisation.manage'),
   validateBody(designationCreateSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as z.infer<typeof designationCreateSchema>;
@@ -193,7 +193,7 @@ hrPeopleAdminRouter.post(
 
 hrPeopleAdminRouter.patch(
   '/designations/:id',
-  ...write(),
+  ...write('hrm.organisation.manage'),
   validateBody(designationPatchSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -241,7 +241,7 @@ hrPeopleAdminRouter.patch(
  */
 hrPeopleAdminRouter.get(
   '/employees',
-  requireRole('supervisor'),
+  requirePermission('hrm.employees.view'),
   validateQuery(directoryQuerySchema),
   asyncHandler(async (_request, response) => {
     const filters = response.locals.query as z.infer<typeof directoryQuerySchema>;
@@ -252,7 +252,7 @@ hrPeopleAdminRouter.get(
 
 hrPeopleAdminRouter.get(
   '/employees/:id',
-  requireRole('supervisor'),
+  requirePermission('hrm.employees.view'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
     const employee = await findEmployee(id);
@@ -271,12 +271,12 @@ hrPeopleAdminRouter.get(
  */
 hrPeopleAdminRouter.post(
   '/employees',
-  ...write(),
+  ...write('hrm.employees.create'),
   validateBody(employeeCreateSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as EmployeeCreateInput;
 
-    const { id, employeeCode } = await createEmployee(input, request.actor!.id);
+    const { id, employeeCode, existingAccount } = await createEmployee(input, request.actor!.id);
 
     await recordAudit({
       actor: request.actor!,
@@ -285,6 +285,7 @@ hrPeopleAdminRouter.post(
       entityId: id,
       summary: `Created HR employee ${input.name} (${employeeCode})`,
       meta: {
+        existingAccount,
         role: input.role,
         departmentId: input.departmentId ?? null,
         designationId: input.designationId ?? null,
@@ -296,7 +297,12 @@ hrPeopleAdminRouter.post(
       ipAddress: clientIp(request),
     });
 
-    response.status(201).json({ success: true, employee: await findEmployee(id) });
+    response.status(201).json({
+      success: true,
+      employee: await findEmployee(id),
+      // They already used another JMK app: the password set here now opens all of them.
+      existingAccount,
+    });
   }),
 );
 
@@ -310,7 +316,7 @@ hrPeopleAdminRouter.post(
  */
 hrPeopleAdminRouter.patch(
   '/employees/:id',
-  ...write(),
+  ...write('hrm.employees.edit'),
   validateBody(employeePatchSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -358,7 +364,7 @@ hrPeopleAdminRouter.patch(
  */
 hrPeopleAdminRouter.post(
   '/employees/:id/password',
-  ...write(),
+  ...write('hrm.employees.reset_password'),
   validateBody(employeePasswordSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -371,7 +377,7 @@ hrPeopleAdminRouter.post(
       action: 'hr_password_reset',
       entityType: 'hr_user',
       entityId: id,
-      summary: `Reset the HR app password of ${result.name} (${result.employeeCode})`,
+      summary: `Reset the password of ${result.name} (${result.employeeCode})`,
       meta: { sessionsRevoked: result.sessionsRevoked },
       ipAddress: clientIp(request),
     });
@@ -387,7 +393,7 @@ hrPeopleAdminRouter.post(
  */
 hrPeopleAdminRouter.delete(
   '/employees/:id',
-  ...write(),
+  ...write('hrm.employees.delete'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
     const result = await deleteEmployee(id, request.actor!.name);
@@ -425,7 +431,7 @@ hrPeopleAdminRouter.delete(
  */
 hrPeopleAdminRouter.get(
   '/employees/:id/attendance',
-  requireRole('supervisor'),
+  requirePermission('hrm.employees.view'),
   validateQuery(employeeAttendanceQuerySchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -450,7 +456,7 @@ hrPeopleAdminRouter.get(
 /** One month as a calendar — the same classification the employee sees in the app. */
 hrPeopleAdminRouter.get(
   '/employees/:id/calendar',
-  requireRole('supervisor'),
+  requirePermission('hrm.employees.view'),
   validateQuery(employeeCalendarQuerySchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -484,7 +490,7 @@ hrPeopleAdminRouter.get(
  */
 hrPeopleAdminRouter.get(
   '/employees/:id/attendance-days',
-  requireRole('supervisor'),
+  requirePermission('hrm.employees.view'),
   validateQuery(attendanceDaysQuerySchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -533,7 +539,7 @@ hrPeopleAdminRouter.get(
 
 hrPeopleAdminRouter.get(
   '/settings',
-  requireRole('supervisor'),
+  requirePermission('hrm.settings.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, settings: await getHrSettings() });
   }),
@@ -547,7 +553,7 @@ hrPeopleAdminRouter.get(
  */
 hrPeopleAdminRouter.patch(
   '/settings',
-  ...write(),
+  ...write('hrm.settings.manage'),
   validateBody(settingsPatchSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as z.infer<typeof settingsPatchSchema>;

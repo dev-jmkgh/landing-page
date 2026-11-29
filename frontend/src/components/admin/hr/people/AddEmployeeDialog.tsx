@@ -93,7 +93,8 @@ export function AddEmployeeDialog({
   departments: Department[] | null;
   designations: Designation[] | null;
   onClose: () => void;
-  onCreated: (employee: HrEmployee) => void;
+  /** `existingAccount`: they already used another JMK app (see `peopleApi.createEmployee`). */
+  onCreated: (employee: HrEmployee, existingAccount: boolean) => void;
   onUnauthorized: () => void;
 }) {
   const close = useStableClose(onClose);
@@ -138,7 +139,7 @@ export function AddEmployeeDialog({
         employmentType: form.employmentType,
         employmentStatus: form.employmentStatus,
       });
-      onCreated(created);
+      onCreated(created.employee, created.existingAccount);
     } catch (caught) {
       const outcome = classifyWriteError(caught);
       if (outcome.unauthorized) return onUnauthorized();

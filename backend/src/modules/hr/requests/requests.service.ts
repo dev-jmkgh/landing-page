@@ -4,8 +4,11 @@ import { badRequest, notFound } from '../../../utils/httpError';
 import { logger } from '../../../utils/logger';
 import { findHrUser } from '../hr.repository';
 import type { Page } from '../hr.schema';
+import type { Reviewer } from '../attendance/regularisation.service';
 import { notifyHr, type HrNotificationKind } from '../notifications/hrNotifications.repository';
+import type { Creator } from '../onBehalf';
 import { listDocuments } from './documents.repository';
+import { findRequestType, settleAnswers, systemTypeFor, type RequestType } from './requestTypes';
 import {
   countActiveForUser,
   findComment,
@@ -137,24 +140,62 @@ function isDuplicateKey(error: unknown): boolean {
  * first LOCKS THE EMPLOYEE ROW: two submissions from one person queue on that lock, and
  * the second sees the first's request when it gets its turn.
  */
+/**
+ * The request type a submission is for: by id, or — from an app that predates request
+ * types — the built-in type of its category. It must be on offer, and a profile update is
+ * only ever the employee's own, made with its changed details.
+ */
+async function typeFor(input: CreateRequestInput, creator: Creator | null): Promise<RequestType> {
+  const type =
+    input.requestTypeId !== null
+      ? await findRequestType(input.requestTypeId)
+      : input.category !== null
+        ? await systemTypeFor(input.category)
+        : null;
+  if (!type || !type.isActive) {
+    throw badRequest('That kind of request is not offered any more. Choose another.', {
+      requestTypeId: 'Choose what the request is about.',
+    });
+  }
+  if (type.category === 'profile_update' && (creator || input.category !== 'profile_update')) {
+    throw badRequest(
+      creator ? 'Change their details on their record instead.' : 'Ask for a change to your details from your profile.',
+      { requestTypeId: 'Choose what the request is about.' },
+    );
+  }
+  return type;
+}
+
 export async function createRequest(
   userId: number,
   input: CreateRequestInput,
+  /** HR raising it for the employee on the website (migration 044). */
+  creator: Creator | null = null,
 ): Promise<{ request: HrRequest; deduplicated: boolean }> {
   const replay = await findRequestByClientKey(userId, input.clientKey);
   if (replay) return { request: replay, deduplicated: true };
 
+  const type = await typeFor(input, creator);
+  const answers = settleAnswers(type, input.answers);
+  // A type with a form of its own is named by the type; one without needs the employee's words.
+  const subject = input.subject ?? (type.fields.length > 0 ? type.name : null);
+  if (!subject) throw badRequest('Add a short subject.', { subject: 'Add a short subject (at least 3 characters).' });
+  // Approval steps first, then HR (or done); without steps, straight to HR.
+  const status = type.needsApproval ? 'pending' : 'open';
+
   let outcome: { id: number; deduplicated: boolean };
   try {
     outcome = await withTransaction(async (connection) => {
-      if (!(await lockHrUserTx(connection, userId))) throw notFound('Your account could not be found.');
+      if (!(await lockHrUserTx(connection, userId))) {
+        throw notFound(creator ? 'Employee not found.' : 'Your account could not be found.');
+      }
 
       // Re-checked under the lock: a concurrent replay of THIS submission committed while
       // we waited, and it is the same request, not a second profile update.
       const existing = await findIdByClientKeyTx(connection, userId, input.clientKey);
       if (existing !== null) return { id: existing, deduplicated: true };
 
-      if (input.category === 'profile_update' && (await hasActiveProfileUpdateTx(connection, userId))) {
+      if (type.category === 'profile_update' && (await hasActiveProfileUpdateTx(connection, userId))) {
         throw badRequest(
           'You already have a profile update waiting for HR. Add a comment to that request, or cancel it and raise a new one.',
         );
@@ -162,11 +203,15 @@ export async function createRequest(
 
       const id = await insertRequestTx(connection, {
         userId,
-        category: input.category,
-        subject: input.subject,
+        category: type.category,
+        requestTypeId: type.id,
+        subject,
         details: input.details,
-        payload: input.payload,
+        payload: type.category === 'profile_update' ? input.payload : null,
+        answers,
+        status,
         clientKey: input.clientKey,
+        creator,
       });
       return { id, deduplicated: false };
     });
@@ -179,11 +224,35 @@ export async function createRequest(
     return { request: original, deduplicated: true };
   }
 
-  const request = await findRequest(outcome.id, userId);
+  let request = await findRequest(outcome.id, userId);
   if (!request) throw new Error('A new HR request could not be read back.');
 
   if (!outcome.deduplicated) {
-    logger.info('HR request raised', { id: request.id, userId, category: request.category });
+    logger.info('HR request raised', {
+      id: request.id,
+      userId,
+      category: request.category,
+      requestTypeId: type.id,
+      status,
+      onBehalfOf: creator ? { accountId: creator.accountId } : undefined,
+    });
+    if (status === 'pending') {
+      // Who approves it is its type's workflow's; loaded lazily, as the engine calls back here.
+      const { startWorkflowQuietly } = await import('../workflow/workflow.engine');
+      await startWorkflowQuietly('hr_request', request.id);
+      request = (await findRequest(outcome.id, userId)) ?? request;
+    }
+    // Raised for them: it appears in their list, so they are told who raised it and why.
+    if (creator) {
+      await notifyHr({
+        userIds: [userId],
+        kind: 'added_for_you',
+        title: `${creator.name} raised a request for you`,
+        body: request.subject,
+        entityType: 'request',
+        entityId: request.id,
+      });
+    }
   }
   return { request, deduplicated: outcome.deduplicated };
 }
@@ -248,16 +317,21 @@ export async function addComment(
   return { comment, request, deduplicated: false };
 }
 
-/** The employee withdraws their own request. Only while it is open or in progress. */
+/**
+ * The employee withdraws their own request: while it waits for approval, or is open or in
+ * progress. A request still in its approval steps takes its workflow with it.
+ */
 export async function cancelRequest(requestId: number, userId: number): Promise<HrRequest> {
-  await withTransaction(async (connection) => {
+  const was = await withTransaction(async (connection) => {
     const locked = await lockRequestTx(connection, requestId, userId);
     if (!locked) throw notFound('Request not found.');
     if (!ACTIVE_REQUEST_STATUSES.includes(locked.status)) {
       throw badRequest(
         locked.status === 'cancelled'
           ? 'You have already cancelled this request.'
-          : 'HR has already closed this request, so it cannot be cancelled.',
+          : locked.status === 'approved'
+            ? 'This request has already been approved, so it cannot be cancelled.'
+            : 'HR has already closed this request, so it cannot be cancelled.',
       );
     }
 
@@ -269,11 +343,17 @@ export async function cancelRequest(requestId: number, userId: number): Promise<
       statusFrom: locked.status,
       statusTo: 'cancelled',
     });
+    return locked.status;
   });
 
+  if (was === 'pending') {
+    const { cancelWorkflowQuietly } = await import('../workflow/workflow.engine');
+    const owner = await findRequest(requestId, userId);
+    await cancelWorkflowQuietly('hr_request', requestId, owner?.employeeName ?? null);
+  }
   const request = await findRequest(requestId, userId);
   if (!request) throw notFound('Request not found.');
-  logger.info('HR request cancelled', { id: requestId, userId });
+  logger.info('HR request cancelled', { id: requestId, userId, was });
   return request;
 }
 
@@ -368,7 +448,10 @@ export async function changeStatus(
     if (!locked) throw notFound('Request not found.');
 
     if (locked.status === 'cancelled') throw badRequest('The employee cancelled this request.');
-    if (locked.status === 'resolved' || locked.status === 'rejected') {
+    if (locked.status === 'pending') {
+      throw badRequest('This request is still waiting for its approval steps. Decide it under Approvals.');
+    }
+    if (locked.status === 'resolved' || locked.status === 'rejected' || locked.status === 'approved') {
       throw badRequest('That request has already been decided.');
     }
     if (locked.status === input.status) throw badRequest('That request is already in progress.');
@@ -422,4 +505,69 @@ export async function changeStatus(
   });
 
   return { request, from: outcome.from, applied: outcome.applied };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Approval steps (migration 046)                                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The last approval step of a request type's workflow decided: what that DOES to the
+ * request. Called by the workflow engine (`workflow.records.ts`) — it has decided WHO; this
+ * moves the request on. Approved, it goes to HR's queue (`open`) or is done (`approved`),
+ * as its type says; declined, it is closed with the approver's note.
+ */
+export async function decideTypedRequest(
+  requestId: number,
+  decision: 'approve' | 'reject',
+  reviewer: Reviewer,
+  note: string | null,
+): Promise<HrRequest> {
+  const outcome = await withTransaction(async (connection) => {
+    const locked = await lockRequestTx(connection, requestId);
+    if (!locked) throw notFound('Request not found.');
+    if (locked.status !== 'pending') throw badRequest('That request has already been decided.');
+
+    const type = locked.requestTypeId !== null ? await findRequestType(locked.requestTypeId) : null;
+    const to: HrRequestStatus = decision === 'reject' ? 'rejected' : type?.afterApproval === 'done' ? 'approved' : 'open';
+    const name = reviewer.name ?? 'Approver';
+    // Handed to HR is not a decision on the request yet: HR's "resolved" will be.
+    const final = to !== 'open';
+
+    const moved = await setStatusTx(connection, {
+      id: requestId,
+      from: 'pending',
+      to,
+      ...(final ? { decidedBy: { id: reviewer.id ?? 0, name, note } } : {}),
+    });
+    if (!moved) throw badRequest('That request has already been decided.');
+    await insertCommentTx(connection, {
+      requestId,
+      author: { type: 'admin', id: reviewer.id ?? 0, name },
+      body: note,
+      statusFrom: 'pending',
+      statusTo: to,
+    });
+    return { to, userId: locked.userId, typeName: type?.name ?? locked.subject };
+  });
+
+  const request = await findRequest(requestId);
+  if (!request) throw notFound('Request not found.');
+
+  await notifyHr({
+    userIds: [outcome.userId],
+    kind: outcome.to === 'rejected' ? 'request_rejected' : 'request_approved',
+    title:
+      outcome.to === 'rejected'
+        ? `Your ${outcome.typeName.toLowerCase()} request was declined`
+        : outcome.to === 'open'
+          ? `Your ${outcome.typeName.toLowerCase()} request was approved. HR will take it from here.`
+          : `Your ${outcome.typeName.toLowerCase()} request was approved`,
+    body: note ? `${request.subject}: ${note}` : request.subject,
+    entityType: 'request',
+    entityId: requestId,
+  });
+
+  logger.info('HR request approval decided', { id: requestId, decision, to: outcome.to, by: reviewer.name });
+  return request;
 }

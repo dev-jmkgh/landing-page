@@ -1,4 +1,5 @@
 import { queryOne, type RowDataPacket } from '../../../db/pool';
+import { can } from '../../accounts/rbac.service';
 import type { HrActor } from '../hrAuth.service';
 
 /**
@@ -23,7 +24,8 @@ export type TeamScope = {
 };
 
 export function teamScopeFor(actor: HrActor): TeamScope {
-  return { managerId: actor.id, everyone: actor.role === 'hr_admin' };
+  // Whoever holds `hrm.team.view_all` (by default the HR app's hr_admin, migration 043).
+  return { managerId: actor.id, everyone: can(actor, 'hrm.team.view_all') };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireActor, requireCsrfForCookieSession, requireRole } from '../../../middleware/actor';
+import { requireActor, requireCsrfForCookieSession } from '../../../middleware/actor';
 import { asyncHandler } from '../../../middleware/errorHandler';
 import { validateBody, validateQuery } from '../../../middleware/validate';
 import { notFound } from '../../../utils/httpError';
@@ -38,6 +38,7 @@ import {
   processRun,
   setEmployeeFullPay,
 } from './payroll.service';
+import { requirePermission } from '../../accounts/rbac.service';
 
 /**
  * Payroll: salary structures, runs and payslips — admin portal, mounted at `/api/admin/hr`.
@@ -46,7 +47,7 @@ import {
  *
  * ADMIN ONLY, READS INCLUDED. Elsewhere in the HR admin surface a supervisor may read;
  * here they may not, because what is read is everybody's salary. Every route below
- * carries `requireRole('admin')` itself, and the `/payroll` prefix carries it again, so a
+ * carries its own permission, and the `/payroll` prefix requires `hrm.payroll.view` again, so a
  * route added later without it is still closed. Writes add CSRF for a cookie session.
  *
  * The prefix guard is path-scoped on purpose: several HR admin routers share
@@ -56,10 +57,9 @@ import {
 export const hrPayrollAdminRouter = Router();
 
 hrPayrollAdminRouter.use(requireActor);
-hrPayrollAdminRouter.use('/payroll', requireRole('admin'));
+hrPayrollAdminRouter.use('/payroll', requirePermission('hrm.payroll.view'));
 
-const adminOnly = requireRole('admin');
-const write = () => [requireRole('admin'), requireCsrfForCookieSession];
+const write = (permission: string) => [requirePermission(permission), requireCsrfForCookieSession];
 
 const idParam = z.coerce.number().int().positive();
 
@@ -76,7 +76,7 @@ function parseId(value: string | undefined): number {
 /** One employee's structure history, newest first. */
 hrPayrollAdminRouter.get(
   '/payroll/structures',
-  adminOnly,
+  requirePermission('hrm.payroll.view'),
   validateQuery(structuresQuerySchema),
   asyncHandler(async (_request, response) => {
     const { userId, page, pageSize } = response.locals.query as z.infer<typeof structuresQuerySchema>;
@@ -86,7 +86,7 @@ hrPayrollAdminRouter.get(
 
 hrPayrollAdminRouter.post(
   '/payroll/structures',
-  ...write(),
+  ...write('hrm.payroll.manage'),
   validateBody(createStructureSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as CreateStructureInput;
@@ -109,7 +109,7 @@ hrPayrollAdminRouter.post(
 
 hrPayrollAdminRouter.delete(
   '/payroll/structures/:id',
-  ...write(),
+  ...write('hrm.payroll.manage'),
   asyncHandler(async (request, response) => {
     const structure = await deleteStructure(parseId(request.params.id));
 
@@ -130,7 +130,7 @@ hrPayrollAdminRouter.delete(
 /** Who is set up for payroll: approved employees with the structure in force today. */
 hrPayrollAdminRouter.get(
   '/payroll/employees',
-  adminOnly,
+  requirePermission('hrm.payroll.view'),
   validateQuery(payrollEmployeesQuerySchema),
   asyncHandler(async (_request, response) => {
     const filters = response.locals.query as PayrollEmployeesQuery;
@@ -144,7 +144,7 @@ hrPayrollAdminRouter.get(
 
 hrPayrollAdminRouter.get(
   '/payroll/runs',
-  adminOnly,
+  requirePermission('hrm.payroll.view'),
   validateQuery(runsQuerySchema),
   asyncHandler(async (_request, response) => {
     const filters = response.locals.query as z.infer<typeof runsQuerySchema>;
@@ -154,7 +154,7 @@ hrPayrollAdminRouter.get(
 
 hrPayrollAdminRouter.post(
   '/payroll/runs',
-  ...write(),
+  ...write('hrm.payroll.manage'),
   validateBody(createRunSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as z.infer<typeof createRunSchema>;
@@ -175,7 +175,7 @@ hrPayrollAdminRouter.post(
 
 hrPayrollAdminRouter.get(
   '/payroll/runs/:id',
-  adminOnly,
+  requirePermission('hrm.payroll.view'),
   asyncHandler(async (request, response) => {
     response.json({ success: true, run: await getRun(parseId(request.params.id)) });
   }),
@@ -183,7 +183,7 @@ hrPayrollAdminRouter.get(
 
 hrPayrollAdminRouter.get(
   '/payroll/runs/:id/payslips',
-  adminOnly,
+  requirePermission('hrm.payroll.view'),
   validateQuery(runPayslipsQuerySchema),
   asyncHandler(async (request, response) => {
     const filters = response.locals.query as z.infer<typeof runPayslipsQuerySchema>;
@@ -194,7 +194,7 @@ hrPayrollAdminRouter.get(
 /** One row per payslip of the run — bounded by the run, so the whole file in one go. */
 hrPayrollAdminRouter.get(
   '/payroll/runs/:id/export.csv',
-  adminOnly,
+  requirePermission('hrm.payroll.view'),
   asyncHandler(async (request, response) => {
     const { filename, csv } = await buildRunCsv(parseId(request.params.id));
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -207,7 +207,7 @@ hrPayrollAdminRouter.get(
 
 hrPayrollAdminRouter.post(
   '/payroll/runs/:id/process',
-  ...write(),
+  ...write('hrm.payroll.manage'),
   asyncHandler(async (request, response) => {
     const { run, missingStructure } = await processRun(parseId(request.params.id), request.actor!);
 
@@ -233,7 +233,7 @@ hrPayrollAdminRouter.post(
 
 hrPayrollAdminRouter.post(
   '/payroll/runs/:id/approve',
-  ...write(),
+  ...write('hrm.payroll.approve'),
   asyncHandler(async (request, response) => {
     const { run, notified } = await approveRun(parseId(request.params.id), request.actor!);
 
@@ -253,7 +253,7 @@ hrPayrollAdminRouter.post(
 
 hrPayrollAdminRouter.delete(
   '/payroll/runs/:id',
-  ...write(),
+  ...write('hrm.payroll.manage'),
   asyncHandler(async (request, response) => {
     const run = await deleteRun(parseId(request.params.id));
 
@@ -281,7 +281,7 @@ hrPayrollAdminRouter.delete(
  */
 hrPayrollAdminRouter.put(
   '/payroll/runs/:id/full-pay/:userId',
-  ...write(),
+  ...write('hrm.payroll.manage'),
   validateBody(fullPaySchema),
   asyncHandler(async (request, response) => {
     const runId = parseId(request.params.id);
@@ -306,7 +306,7 @@ hrPayrollAdminRouter.put(
 /** Withdraws it: the employee's loss of pay applies again. */
 hrPayrollAdminRouter.delete(
   '/payroll/runs/:id/full-pay/:userId',
-  ...write(),
+  ...write('hrm.payroll.manage'),
   asyncHandler(async (request, response) => {
     const runId = parseId(request.params.id);
     const userId = parseId(request.params.userId);
@@ -332,7 +332,7 @@ hrPayrollAdminRouter.delete(
 
 hrPayrollAdminRouter.get(
   '/payroll/payslips/:id',
-  adminOnly,
+  requirePermission('hrm.payroll.view'),
   asyncHandler(async (request, response) => {
     response.json({ success: true, payslip: await getPayslip(parseId(request.params.id)) });
   }),
@@ -344,7 +344,7 @@ hrPayrollAdminRouter.get(
  */
 hrPayrollAdminRouter.get(
   '/payroll/payslips/:id/pdf',
-  adminOnly,
+  requirePermission('hrm.payroll.view'),
   asyncHandler(async (request, response) => {
     const payslip = await getPayslip(parseId(request.params.id));
     const body = buildPayslipPdf(payslip);

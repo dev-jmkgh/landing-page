@@ -225,6 +225,71 @@
   margin-left: auto;
 }
 
+/* "9–16 of 40 · Previous · Next" under a browsable list of employees. */
+.hrl-picker__pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) 0;
+  border-top: 1px solid var(--line-100);
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+}
+
+.hrl-picker__pager > span {
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------- raised for an employee */
+
+/* "Added by Asha" — a request HR raised for the employee, on rows and in details. */
+.hrl-added-by {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+}
+
+.hrl-added-by svg {
+  flex: none;
+  color: var(--admin-brand, var(--navy-700));
+}
+
+/* The "approve now" tick box and its note, at the foot of a raise form. */
+.hrl-approve-now {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line-200);
+  border-radius: var(--radius-md);
+  background-color: var(--surface-muted);
+}
+
+.hrl-approve-now .field {
+  margin: 0;
+}
+
+/* A one-line live check under a form: "2h · would be accepted", or what is wrong. */
+.hrl-preview {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-700);
+}
+
+.hrl-preview__ok {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--success-600);
+  font-weight: 600;
+}
+
 /* ------------------------------------------------------------------- dialogs */
 
 /*

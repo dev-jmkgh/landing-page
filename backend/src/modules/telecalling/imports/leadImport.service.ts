@@ -13,7 +13,8 @@ import {
 } from '../../../utils/httpError';
 import { logger } from '../../../utils/logger';
 import { safeFilename } from '../../../utils/text';
-import { hasRole, type Actor } from '../actor';
+import { can } from '../../accounts/rbac.service';
+import type { Actor } from '../actor';
 import { recordAudit } from '../activity/activity.repository';
 import { formatCompanyDateTime } from '../companyTime';
 import {
@@ -1226,7 +1227,7 @@ export async function listLeadImports(
 
 /** Running or stopping an import belongs to the person who started it, or an admin. */
 function assertMayRun(entity: LeadImportEntity, actor: Actor): void {
-  if (entity.createdBy === actor.id || hasRole(actor, 'admin')) return;
+  if (entity.createdBy === actor.id || can(actor, 'telecalling.imports.manage_all')) return;
   throw forbidden('Only the person who started this import, or an administrator, can do that.');
 }
 

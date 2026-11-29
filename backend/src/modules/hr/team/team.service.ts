@@ -11,6 +11,7 @@ import {
 import type { HrActor } from '../hrAuth.service';
 import type { Page } from '../hr.schema';
 import { countPendingRequests } from '../leave/leave.repository';
+import { createdFields, type CreatedVia } from '../onBehalf';
 import { isInTeam, teamCondition, teamScopeFor, type TeamScope } from './teamScope';
 
 /**
@@ -168,6 +169,8 @@ interface RegularisationRow extends RowDataPacket {
   reviewed_at: Date | string | null;
   review_note: string | null;
   reviewer_name: string | null;
+  created_via: CreatedVia;
+  created_by_name: string | null;
   created_at: Date | string;
 }
 
@@ -192,6 +195,7 @@ function toRegularisation(row: RegularisationRow): Regularisation {
     reviewedAt: iso(row.reviewed_at),
     reviewNote: row.review_note,
     reviewerName: row.reviewer_name,
+    ...createdFields(row),
     createdAt: new Date(row.created_at).toISOString(),
   };
 }
@@ -223,7 +227,8 @@ export async function listTeamRegularisations(
     `SELECT r.id, r.user_id, u.name AS employee_name, u.employee_code,
             DATE_FORMAT(r.work_date, '%Y-%m-%d') AS work_date,
             r.requested_check_in_at, r.requested_check_out_at,
-            r.reason, r.status, r.reviewed_at, r.review_note, r.reviewer_name, r.created_at
+            r.reason, r.status, r.reviewed_at, r.review_note, r.reviewer_name,
+            r.created_via, r.created_by_name, r.created_at
        FROM hr_regularisations r
        JOIN hr_users u ON u.id = r.user_id
        ${where}

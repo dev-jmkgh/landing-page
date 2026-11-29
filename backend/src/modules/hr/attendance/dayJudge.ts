@@ -12,6 +12,9 @@ import { LOCAL_NOW, LOCAL_TODAY } from './attendance.schema';
  *   late      otherwise, when the first check-in was after start + grace
  *   present   otherwise
  *
+ * "Worked" includes approved PERMISSION minutes that day (a few hours off, migration 044),
+ * and a permission covering the start of the shift excuses lateness up to its end.
+ *
  * WHY "THE DAY IS OVER". A check-out is not the end of the day. Judged at check-out,
  * somebody who left at 13:55 after 37 minutes read "Absent" while they could still come
  * back at 14:30 and work the afternoon; judged at the shift's end, somebody who started
@@ -42,10 +45,31 @@ export const DAY_OVER = `${LOCAL_NOW} >= GREATEST(
 
 const FINISHED = 'a.checked_out_at IS NOT NULL AND a.worked_minutes IS NOT NULL AND s.id IS NOT NULL';
 
+/**
+ * PERMISSION (migration 044): a few hours off that HR approved count as worked. The day is
+ * judged on the minutes worked PLUS the approved permission minutes that day, so two hours
+ * away with permission never make the day a half day or an absence.
+ */
+const PERMITTED_MINUTES = `COALESCE((
+        SELECT SUM(p.minutes) FROM hr_permission_requests p
+         WHERE p.user_id = a.user_id AND p.work_date = a.work_date AND p.status = 'approved'), 0)`;
+
+/**
+ * And a permission that starts at or before the shift's start excuses a late arrival up to
+ * its end: `late_minutes` counts from start + grace, so arriving by the permission's end
+ * (plus the same grace) is `late_minutes` no more than the permission's length past the start.
+ */
+const LATE_EXCUSED = `EXISTS (
+        SELECT 1 FROM hr_permission_requests p
+         WHERE p.user_id = a.user_id AND p.work_date = a.work_date AND p.status = 'approved'
+           AND a.shift_starts_at IS NOT NULL
+           AND p.start_time <= a.shift_starts_at
+           AND a.late_minutes <= TIME_TO_SEC(TIMEDIFF(p.end_time, a.shift_starts_at)) / 60)`;
+
 export const DAY_STATUS_CASE = `CASE
-      WHEN ${FINISHED} AND ${DAY_OVER} AND a.worked_minutes < s.absent_minutes THEN 'absent'
-      WHEN ${FINISHED} AND ${DAY_OVER} AND a.worked_minutes < s.half_day_minutes THEN 'half_day'
-      WHEN a.late_minutes > 0 THEN 'late'
+      WHEN ${FINISHED} AND ${DAY_OVER} AND a.worked_minutes + ${PERMITTED_MINUTES} < s.absent_minutes THEN 'absent'
+      WHEN ${FINISHED} AND ${DAY_OVER} AND a.worked_minutes + ${PERMITTED_MINUTES} < s.half_day_minutes THEN 'half_day'
+      WHEN a.late_minutes > 0 AND NOT ${LATE_EXCUSED} THEN 'late'
       ELSE 'present'
     END`;
 
@@ -77,6 +101,24 @@ export async function rejudgeShiftDays(shiftId: number): Promise<number> {
     [shiftId],
   );
   return Number(result.changedRows ?? 0);
+}
+
+/**
+ * Judges one person's one day again — after something the rule reads other than the
+ * punches changed, such as a permission approved or withdrawn for it. Returns whether the
+ * verdict changed. A day inside an approved pay period keeps the verdict it was paid on.
+ */
+export async function rejudgeDay(userId: number, workDate: string): Promise<boolean> {
+  const result = await execute(
+    `UPDATE hr_attendance a
+       LEFT JOIN hr_shifts s ON s.id = a.shift_id
+        SET a.status = ${DAY_STATUS_CASE}
+      WHERE a.user_id = ? AND a.work_date = ?
+        AND a.status IN ${JUDGED_STATUSES}
+        AND ${AFTER_APPROVED_PAY}`,
+    [userId, workDate],
+  );
+  return Number(result.changedRows ?? 0) > 0;
 }
 
 /**

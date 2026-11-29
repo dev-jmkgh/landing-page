@@ -1,0 +1,959 @@
+/* ===========================================================================
+   Admin theme — a colour per app, a softer modern finish, and Home.
+
+   Imported last, and every rule is scoped to the admin (`.admin-layout`, the
+   `[data-area]` marks it sets, or Home's own classes), so the public website is
+   untouched.
+
+   ONE PALETTE, HOME'S. Every screen uses Home's blue-to-violet (`--ui-*`, set on
+   `.admin-layout[data-area]`): the title band, the selected sidebar item, buttons, tabs,
+   filters and figures — and the existing admin rules, which already read `--admin-brand`,
+   take it from there. Each app still has a colour of its own (`--area-*`: Telecalling
+   indigo, HR management teal, the Website orange, Administration violet, My HR rose), used
+   only as Home uses it — the sidebar's group dots and icons and Home's cards.
+
+   Every gradient that carries white text is built from 600–800 shades, so the text keeps
+   at least 4.5:1 against every stop.
+   =========================================================================== */
+
+[data-area='home'] {
+  --area: #0369a1;
+  --area-strong: #075985;
+  --area-tint: #e0f2fe;
+  --area-soft: #bae6fd;
+  --area-grad: linear-gradient(135deg, #0369a1 0%, #1d4ed8 52%, #6d28d9 100%);
+  --area-glow: rgba(29, 78, 216, 0.32);
+}
+
+[data-area='telecalling'] {
+  --area: #4f46e5;
+  --area-strong: #4338ca;
+  --area-tint: #eef2ff;
+  --area-soft: #c7d2fe;
+  --area-grad: linear-gradient(135deg, #4338ca 0%, #4f46e5 50%, #6d28d9 100%);
+  --area-glow: rgba(79, 70, 229, 0.32);
+}
+
+[data-area='hr'] {
+  --area: #0f766e;
+  --area-strong: #115e59;
+  --area-tint: #e3f6f3;
+  --area-soft: #99f6e4;
+  --area-grad: linear-gradient(135deg, #0f766e 0%, #0e7490 55%, #1e40af 100%);
+  --area-glow: rgba(13, 148, 136, 0.32);
+}
+
+[data-area='records'] {
+  --area: #c2410c;
+  --area-strong: #9a3412;
+  --area-tint: #fff1e7;
+  --area-soft: #fed7aa;
+  --area-grad: linear-gradient(135deg, #b45309 0%, #c2410c 50%, #be123c 100%);
+  --area-glow: rgba(234, 88, 12, 0.3);
+}
+
+[data-area='accounts'] {
+  --area: #7c3aed;
+  --area-strong: #6d28d9;
+  --area-tint: #f3edfe;
+  --area-soft: #ddd6fe;
+  --area-grad: linear-gradient(135deg, #6d28d9 0%, #7c3aed 50%, #4338ca 100%);
+  --area-glow: rgba(124, 58, 237, 0.32);
+}
+
+[data-area='me'] {
+  --area: #be185d;
+  --area-strong: #9d174d;
+  --area-tint: #fdeef5;
+  --area-soft: #fbcfe8;
+  --area-grad: linear-gradient(135deg, #be185d 0%, #9d174d 50%, #7e22ce 100%);
+  --area-glow: rgba(219, 39, 119, 0.3);
+}
+
+/*
+ * ONE PALETTE FOR EVERY SCREEN: Home's. The user liked Home's colouring and asked for it
+ * everywhere, so the screens of every app share Home's blue-to-violet (`--ui-*`) — the
+ * title band, the selected sidebar item, buttons, tabs, filters and figures. Each app's own
+ * colour (`--area-*`) stays where Home itself uses it: the sidebar's group dots and icons,
+ * and Home's cards, so an app is still recognisable at a glance.
+ */
+.admin-layout[data-area] {
+  --ui: #1d4ed8;
+  --ui-strong: #1e40af;
+  --ui-tint: #e8efff;
+  --ui-soft: #c7d7fe;
+  --ui-grad: linear-gradient(135deg, #0369a1 0%, #1d4ed8 52%, #6d28d9 100%);
+  --ui-glow: rgba(29, 78, 216, 0.32);
+  --admin-brand: var(--ui);
+  --admin-brand-hover: var(--ui-strong);
+  --admin-brand-tint: var(--ui-tint);
+  --admin-field: #f5f7fc;
+  --admin-card-radius: 14px;
+  --admin-card-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 28px -18px rgba(16, 24, 40, 0.22);
+}
+
+/* --------------------------------------------------------------- sidebar */
+
+.admin-layout[data-area] .admin-layout__side {
+  background-image: linear-gradient(180deg, #ffffff 0%, #fbfcff 60%, #f6f8fe 100%);
+  border-right-color: var(--line-100);
+}
+
+/* The heading of the app you are in reads a shade stronger, open or closed. */
+.admin-nav__toggle[data-current] {
+  color: var(--ink-900);
+}
+
+/* A dot in each app's colour before its heading: which colour is whose, at a glance. */
+.admin-nav__group[data-area] > .admin-nav__title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.admin-nav__group[data-area] > .admin-nav__title::before {
+  content: '';
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--radius-pill);
+  background-image: var(--area-grad);
+}
+
+/* Icons in their app's colour, so the sidebar reads as four apps, not one long list. */
+.admin-nav__group[data-area] .admin-nav__link svg,
+.admin-nav__home[data-area] .admin-nav__link svg {
+  color: var(--area);
+}
+
+.admin-nav__group[data-area] .admin-nav__link:hover,
+.admin-nav__home[data-area] .admin-nav__link:hover {
+  background-color: var(--area-tint);
+}
+
+/* The page you are on: Home's gradient, whichever app it belongs to. */
+.admin-nav__group[data-area] .admin-nav__link[aria-current='page'],
+.admin-nav__home[data-area] .admin-nav__link[aria-current='page'] {
+  background-image: var(--ui-grad, var(--area-grad));
+  color: #fff;
+  box-shadow: 0 8px 18px -10px var(--ui-glow, var(--area-glow));
+}
+
+.admin-nav__group[data-area] .admin-nav__link[aria-current='page'] svg,
+.admin-nav__home[data-area] .admin-nav__link[aria-current='page'] svg {
+  color: #fff;
+}
+
+/* The filled pill says "you are here" by shape and colour; the side bar is not needed. */
+.admin-nav__group[data-area] .admin-nav__link[aria-current='page']::before,
+.admin-nav__home[data-area] .admin-nav__link[aria-current='page']::before {
+  display: none;
+}
+
+.admin-nav__home {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* --------------------------------------------------------------- title bar */
+
+.admin-layout[data-area] .admin-layout__main {
+  background-image: radial-gradient(64rem 22rem at 92% -9rem, var(--ui-tint), transparent 72%);
+  background-repeat: no-repeat;
+}
+
+.admin-layout[data-area] .admin-topbar {
+  background-color: rgba(255, 255, 255, 0.78);
+  border-bottom-color: var(--line-100);
+}
+
+/* A thin band of Home's gradient along the top of every screen. */
+.admin-layout[data-area] .admin-topbar::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background-image: var(--ui-grad);
+}
+
+/* --------------------------------------------------------------- surfaces */
+
+.admin-layout[data-area] .btn {
+  border-radius: 0.65rem;
+}
+
+.admin-layout[data-area] .btn--sm {
+  border-radius: 0.55rem;
+}
+
+/*
+ * Primary buttons in Home's gradient. Never a red one: "Decline", "Delete" and "Switch off"
+ * are `btn--primary btn--danger`, and this rule is more specific than `.btn.btn--danger`,
+ * so without the `:not` it would paint them blue.
+ */
+.admin-layout[data-area] .btn--primary:not(.btn--danger) {
+  background-color: var(--ui);
+  background-image: var(--ui-grad);
+  box-shadow: 0 6px 14px -8px var(--ui-glow);
+}
+
+.admin-layout[data-area] .btn--primary:not(.btn--danger):hover:not(:disabled) {
+  background-color: var(--ui-strong);
+  box-shadow: 0 10px 20px -10px var(--ui-glow);
+  filter: brightness(1.06);
+}
+
+.admin-layout[data-area] .btn--outline:hover:not(:disabled) {
+  border-color: var(--ui);
+  background-color: var(--ui-tint);
+  color: var(--ui-strong);
+}
+
+.admin-layout[data-area] .table-wrap,
+.admin-layout[data-area] .tc-card,
+.admin-layout[data-area] .tc-stat {
+  border-color: var(--line-100);
+  border-radius: var(--admin-card-radius);
+  box-shadow: var(--admin-card-shadow);
+}
+
+.admin-layout[data-area] .data-table thead th {
+  background-color: #f7f9fd;
+  color: var(--ink-500);
+}
+
+.admin-layout[data-area] .data-table tbody tr:hover {
+  background-color: color-mix(in srgb, var(--ui-tint) 55%, #fff);
+}
+
+.admin-layout[data-area] .tc-stat__icon {
+  border-radius: 0.6rem;
+}
+
+/* A plain figure's edge in Home's gradient; good, warning and bad keep their own colours. */
+.admin-layout[data-area] .tc-stat:not(.tc-stat--good):not(.tc-stat--warn):not(.tc-stat--bad):not(.tc-stat--accent)::before {
+  background-image: var(--ui-grad);
+}
+
+/* Status tabs: rounded, and the chosen one filled with the app's colour. */
+.admin-layout[data-area] .admin-tabs {
+  gap: 0.2rem;
+  padding: 0.25rem;
+  border-radius: var(--radius-pill);
+  background-color: #eaeff7;
+}
+
+.admin-layout[data-area] .admin-tab {
+  border-radius: var(--radius-pill);
+}
+
+.admin-layout[data-area] .admin-tab[aria-selected='true'] {
+  background-color: var(--ui);
+  background-image: var(--ui-grad);
+  color: #fff;
+  box-shadow: 0 6px 14px -8px var(--ui-glow);
+}
+
+/* Segmented filters (date ranges, statuses): the chosen one in Home's colours too. */
+.admin-layout[data-area] .tc-segmented {
+  border-radius: 0.65rem;
+}
+
+.admin-layout[data-area] .tc-segmented__button:hover {
+  background-color: var(--ui-tint);
+  color: var(--ui-strong);
+}
+
+.admin-layout[data-area] .tc-segmented__button[aria-pressed='true'] {
+  background-color: var(--ui);
+  background-image: var(--ui-grad);
+  color: #fff;
+}
+
+.admin-layout[data-area] .tc-segmented__chip {
+  background-color: var(--ui);
+}
+
+.admin-layout[data-area] .input:focus,
+.admin-layout[data-area] .select:focus,
+.admin-layout[data-area] .textarea:focus {
+  border-color: var(--ui);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui) 22%, transparent);
+}
+
+.admin-layout[data-area] .empty-state__icon {
+  background-color: var(--ui-tint);
+  color: var(--ui);
+}
+
+/* ===========================================================================
+   Home (components/admin/home/)
+   =========================================================================== */
+
+.home {
+  display: grid;
+  gap: var(--space-8);
+  max-width: 88rem;
+}
+
+/* --------------------------------------------------------------- greeting */
+
+.home-hero {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: clamp(1.4rem, 3vw, 2.1rem) clamp(1.25rem, 3vw, 2.25rem);
+  border-radius: 20px;
+  background-image: linear-gradient(135deg, #0369a1 0%, #1d4ed8 52%, #6d28d9 100%);
+  color: #fff;
+  overflow: hidden;
+  box-shadow: 0 22px 44px -26px rgba(29, 78, 216, 0.6);
+}
+
+/* Two soft rings of light, for depth. Decoration only. */
+.home-hero::before,
+.home-hero::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.home-hero::before {
+  width: 22rem;
+  height: 22rem;
+  right: -6rem;
+  top: -12rem;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.22), transparent 65%);
+}
+
+.home-hero::after {
+  width: 14rem;
+  height: 14rem;
+  right: 18%;
+  bottom: -9rem;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.35), transparent 70%);
+}
+
+.home-hero__text {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+.home-hero__date {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.home-hero__title {
+  margin: 0.25rem 0 0;
+  font-size: clamp(1.6rem, 1.2vw + 1.3rem, 2.25rem);
+  font-weight: 800;
+  letter-spacing: var(--tracking-tight);
+  line-height: 1.15;
+  color: #fff;
+}
+
+.home-hero__lede {
+  margin: 0.45rem 0 0;
+  font-size: var(--text-base);
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.home-hero__refresh {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 1rem;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: var(--radius-pill);
+  background-color: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.home-hero__refresh:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+.home-hero__refresh:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.home-hero__refresh:disabled {
+  opacity: 0.65;
+  cursor: progress;
+}
+
+/* --------------------------------------------------------------- carousel */
+
+.now-carousel {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.now-carousel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.now-carousel__title,
+.home-section__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 750;
+  letter-spacing: var(--tracking-tight);
+  color: var(--ink-900);
+}
+
+.now-carousel__sub,
+.home-section__sub {
+  margin: 0.2rem 0 0;
+  font-size: var(--text-sm);
+  color: var(--ink-500);
+}
+
+.now-carousel__controls {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.now-carousel__button {
+  display: inline-grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border: 1px solid var(--line-200);
+  border-radius: var(--radius-pill);
+  background-color: #fff;
+  color: var(--ink-700);
+  cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.now-carousel__button:hover {
+  border-color: #1d4ed8;
+  color: #1d4ed8;
+  background-color: #eef4ff;
+}
+
+.now-carousel__button:focus-visible,
+.now-carousel__dot:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+.now-carousel__viewport {
+  overflow: hidden;
+  /* Room for the cards' shadows inside the clip. */
+  padding: 0.35rem 0.35rem 1.1rem;
+  margin: -0.35rem -0.35rem -1.1rem;
+  touch-action: pan-y;
+}
+
+.now-carousel__track {
+  --gap: 1rem;
+  display: flex;
+  gap: var(--gap);
+  transform: translateX(calc((100% + var(--gap)) / var(--per-view) * var(--index) * -1));
+  transition: transform 520ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .now-carousel__track {
+    transition: none;
+  }
+}
+
+.now-slide {
+  position: relative;
+  flex: 0 0 calc((100% - (var(--per-view) - 1) * var(--gap)) / var(--per-view));
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-height: 14rem;
+  padding: 1.25rem 1.35rem 1.2rem;
+  border-radius: 18px;
+  background-image: var(--area-grad);
+  color: #fff;
+  overflow: hidden;
+  box-shadow: 0 18px 32px -22px var(--area-glow);
+}
+
+/* A large soft circle in the corner, for depth. Decoration only. */
+.now-slide::after {
+  content: '';
+  position: absolute;
+  width: 13rem;
+  height: 13rem;
+  right: -4.5rem;
+  top: -5rem;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.2), transparent 68%);
+  pointer-events: none;
+}
+
+.now-slide > * {
+  position: relative;
+  z-index: 1;
+}
+
+.now-slide__top {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.now-slide__icon {
+  display: grid;
+  place-items: center;
+  width: 2.3rem;
+  height: 2.3rem;
+  flex: none;
+  border-radius: 0.75rem;
+  background-color: rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+.now-slide__app {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.now-slide__flag {
+  margin-inline-start: auto;
+  padding: 0.18rem 0.55rem;
+  border-radius: var(--radius-pill);
+  background-color: #fff;
+  color: #b42318;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.now-slide__value {
+  margin: 0.55rem 0 0;
+  font-size: clamp(2.3rem, 2vw + 1.6rem, 2.9rem);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.now-slide__label {
+  margin: 0.15rem 0 0;
+  font-size: var(--text-lg);
+  font-weight: 700;
+  color: #fff;
+}
+
+.now-slide__detail {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.now-slide__cta {
+  margin-top: auto;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.95rem;
+  border-radius: var(--radius-pill);
+  background-color: #fff;
+  color: var(--area-strong);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: 0 6px 14px -10px rgba(0, 0, 0, 0.45);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.now-slide__cta:hover {
+  transform: translateX(2px);
+}
+
+.now-slide__cta:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+/* Nothing waiting: the same card, quiet — tinted, not filled. */
+.now-slide[data-state='clear'] {
+  background-image: linear-gradient(160deg, #ffffff 0%, var(--area-tint) 100%);
+  color: var(--ink-900);
+  box-shadow: inset 0 0 0 1px var(--area-soft);
+}
+
+.now-slide[data-state='clear']::after {
+  background: radial-gradient(circle, color-mix(in srgb, var(--area-soft) 60%, transparent), transparent 68%);
+}
+
+.now-slide[data-state='clear'] .now-slide__icon {
+  background-color: #fff;
+  color: var(--area);
+  box-shadow: inset 0 0 0 1px var(--area-soft);
+}
+
+.now-slide[data-state='clear'] .now-slide__app {
+  color: var(--area-strong);
+}
+
+.now-slide[data-state='clear'] .now-slide__value {
+  color: var(--area);
+}
+
+.now-slide[data-state='clear'] .now-slide__label {
+  color: var(--ink-900);
+}
+
+.now-slide[data-state='clear'] .now-slide__detail {
+  color: var(--ink-500);
+}
+
+.now-slide[data-state='clear'] .now-slide__cta {
+  background-color: var(--area);
+  color: #fff;
+}
+
+.now-slide[data-state='clear'] .now-slide__cta:focus-visible {
+  outline-color: var(--area);
+}
+
+.now-slide--skeleton {
+  background-image: linear-gradient(100deg, #eef2f8 30%, #f7f9fd 50%, #eef2f8 70%);
+  background-size: 200% 100%;
+  box-shadow: none;
+  animation: now-shimmer 1.4s linear infinite;
+}
+
+@keyframes now-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .now-slide--skeleton {
+    animation: none;
+  }
+}
+
+.now-carousel__dots {
+  display: flex;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
+.now-carousel__dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background-color: #cbd5e1;
+  cursor: pointer;
+  transition:
+    width var(--duration-base) var(--ease-out),
+    background-color var(--duration-base) var(--ease-out);
+}
+
+.now-carousel__dot[aria-current='true'] {
+  width: 1.6rem;
+  background-image: linear-gradient(90deg, #1d4ed8, #6d28d9);
+}
+
+.now-empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.35rem;
+  padding: var(--space-8) var(--space-4);
+  border-radius: 18px;
+  background-image: linear-gradient(160deg, #ffffff, #ecfdf5);
+  box-shadow: inset 0 0 0 1px #a7f3d0;
+  text-align: center;
+}
+
+.now-empty__icon {
+  display: grid;
+  place-items: center;
+  width: 2.8rem;
+  height: 2.8rem;
+  border-radius: var(--radius-pill);
+  background-color: #10b981;
+  color: #fff;
+}
+
+.now-empty__title {
+  margin: 0.3rem 0 0;
+  font-weight: 700;
+  color: var(--ink-900);
+}
+
+.now-empty__text {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-500);
+}
+
+/* --------------------------------------------------------------- sections */
+
+.home-section {
+  display: grid;
+  gap: var(--space-4);
+}
+
+/* --------------------------------------------------------------- frequently used */
+
+.home-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr));
+  gap: 0.85rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-shortcut {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  height: 100%;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--line-100);
+  border-radius: 14px;
+  background-color: #fff;
+  color: var(--ink-900);
+  text-decoration: none;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  transition:
+    transform var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.home-shortcut:hover {
+  transform: translateY(-2px);
+  border-color: var(--area-soft);
+  box-shadow: 0 14px 26px -18px var(--area-glow);
+}
+
+.home-shortcut:focus-visible {
+  outline: 2px solid var(--area);
+  outline-offset: 2px;
+}
+
+.home-shortcut__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 0.8rem;
+  background-image: var(--area-grad);
+  color: #fff;
+  box-shadow: 0 8px 16px -10px var(--area-glow);
+}
+
+.home-shortcut__text {
+  display: grid;
+  min-width: 0;
+}
+
+.home-shortcut__label {
+  font-weight: 700;
+  font-size: 0.95rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-shortcut__app {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--area-strong);
+}
+
+.home-shortcut__go {
+  margin-inline-start: auto;
+  flex: none;
+  color: var(--ink-400);
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.home-shortcut:hover .home-shortcut__go {
+  color: var(--area);
+}
+
+.home-shortcut__count {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.6rem;
+  height: 1.6rem;
+  padding-inline: 0.45rem;
+  border-radius: var(--radius-pill);
+  background-color: var(--danger-600);
+  color: #fff;
+  font-size: var(--text-xs);
+  font-weight: 800;
+}
+
+/* --------------------------------------------------------------- your apps */
+
+.home-apps {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-app {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-100);
+  border-radius: 18px;
+  background-color: #fff;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 14px 30px -24px rgba(16, 24, 40, 0.35);
+  transition: box-shadow var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
+}
+
+.home-app:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 20px 36px -24px var(--area-glow);
+}
+
+.home-app__head {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+  padding: 1.1rem 1.15rem;
+  background-image: var(--area-grad);
+  color: #fff;
+  text-decoration: none;
+  overflow: hidden;
+}
+
+.home-app__head::after {
+  content: '';
+  position: absolute;
+  width: 9rem;
+  height: 9rem;
+  right: -3rem;
+  top: -4rem;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.22), transparent 68%);
+  pointer-events: none;
+}
+
+.home-app__head:focus-visible {
+  outline: 2px solid var(--area);
+  outline-offset: 2px;
+}
+
+.home-app__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 0.8rem;
+  background-color: rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+}
+
+.home-app__title {
+  display: block;
+  font-size: var(--text-lg);
+  font-weight: 800;
+}
+
+.home-app__blurb {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: var(--text-sm);
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.home-app__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0.95rem 1.1rem 1.1rem;
+  list-style: none;
+}
+
+.home-app__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.38rem 0.7rem;
+  border-radius: var(--radius-pill);
+  background-color: var(--area-tint);
+  color: var(--area-strong);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.home-app__link:hover {
+  background-color: var(--area);
+  color: #fff;
+}
+
+.home-app__link:focus-visible {
+  outline: 2px solid var(--area);
+  outline-offset: 2px;
+}
+
+@media (max-width: 40rem) {
+  .home {
+    gap: var(--space-6);
+  }
+
+  .home-hero {
+    border-radius: 16px;
+  }
+
+  .now-slide {
+    min-height: 13rem;
+  }
+}

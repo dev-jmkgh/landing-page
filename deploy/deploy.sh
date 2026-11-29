@@ -75,6 +75,18 @@ for stray in frontend/.env.local frontend/.env.production.local; do
   [[ -f "$stray" ]] && fail "$stray exists and outranks frontend/.env.production — remove it before deploying"
 done
 
+# --- Room to build ------------------------------------------------------------
+# Two npm installs and a Next build need room. A full disk used to surface halfway through
+# as a git or npm write error ("index.lock … Out of diskspace"), leaving a stale lock behind;
+# refusing up front leaves the running site untouched and says what to do.
+MIN_FREE_MB="${MIN_FREE_MB:-1024}"
+FREE_MB="$(( $(df --output=avail -k "$ROOT" | tail -n1 | tr -d ' ') / 1024 ))"
+if (( FREE_MB < MIN_FREE_MB )); then
+  df -h "$ROOT" || true
+  fail "only ${FREE_MB} MB free; a deploy needs about ${MIN_FREE_MB} MB. Free space first (journalctl --vacuum-size, npm cache clean, MySQL binary logs), then remove $ROOT/.git/index.lock if a failed run left one."
+fi
+printf '    %-46s %s\n' "free disk space" "${FREE_MB} MB"
+
 PREVIOUS="$(as_app git rev-parse --short HEAD)"
 
 log "Fetching $BRANCH (building as $APP_USER)"
@@ -181,5 +193,13 @@ for url in https://jmkglobalholdings.com/ https://api.jmkglobalholdings.com/api/
   printf '    %-46s %s\n' "$url" "$code"
   [[ "$code" == "200" ]] || warn "expected 200 from $url"
 done
+
+log "Tidying build caches"
+# What every deploy leaves behind and nothing reads afterwards: Next's build cache (the
+# site is served from frontend/out) and npm's download cache, which keeps every version
+# ever installed. Left alone they grow by hundreds of MB a month and fill the disk.
+as_app rm -rf frontend/.next/cache || warn "could not remove frontend/.next/cache"
+as_app npm cache verify >/dev/null 2>&1 || warn "npm cache verify failed"
+printf '    %-46s %s\n' "free disk space now" "$(( $(df --output=avail -k "$ROOT" | tail -n1 | tr -d ' ') / 1024 )) MB"
 
 log "Deployed $TARGET on $BRANCH"

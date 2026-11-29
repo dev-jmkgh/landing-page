@@ -286,6 +286,12 @@ mobileAuthRouter.post(
     });
 
     if (!result.ok) {
+      if (result.reason === 'account_password_mismatch') {
+        throw validationFailed({
+          password:
+            'This email already has a JMK account. Enter the password you already use with it.',
+        });
+      }
       if (result.reason === 'company_phone_taken') {
         throw validationFailed({
           [input.companyPhoneSource]:

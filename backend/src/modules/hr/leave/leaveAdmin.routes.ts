@@ -1,13 +1,16 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireActor, requireCsrfForCookieSession, requireRole } from '../../../middleware/actor';
+import { requireActor, requireCsrfForCookieSession } from '../../../middleware/actor';
 import { asyncHandler } from '../../../middleware/errorHandler';
 import { validateBody, validateQuery } from '../../../middleware/validate';
 import { queryOne, type RowDataPacket } from '../../../db/pool';
-import { badRequest, conflict, notFound } from '../../../utils/httpError';
+import { HttpError, badRequest, conflict, forbidden, notFound } from '../../../utils/httpError';
 import { clientIp } from '../../../utils/request';
 import { recordAudit } from '../../telecalling/activity/activity.repository';
 import { companyToday, holidaysBetween } from '../calendar/calendar.service';
+import { creatorFrom, onBehalfTarget } from '../onBehalf';
+import { getHrSettings } from '../settings/hrSettings';
+import { freeCompOffDays } from './compOff.service';
 import {
   countPendingRequests,
   countRequestsForType,
@@ -31,7 +34,10 @@ import {
   allocationsFor,
 } from './leave.repository';
 import {
+  adminApplySchema,
+  adminPreviewQuerySchema,
   adminRequestsQuerySchema,
+  employeeQuerySchema,
   allocationQuerySchema,
   allocationSchema,
   approvalPreviewQuerySchema,
@@ -44,6 +50,7 @@ import {
   updateHolidaySchema,
   updateLeaveTypeSchema,
   yearQuerySchema,
+  type AdminApplyInput,
   type AllocationInput,
   type ApprovalPreviewQuery,
   type ApproveInput,
@@ -53,19 +60,26 @@ import {
   type UpdateLeaveTypeInput,
 } from './leave.schema';
 import {
+  HR_VOICE,
+  announceAddedLeave,
+  applyForLeave,
   balancesWithAllocationsFor,
   dayCount,
-  decideLeave,
   findLeaveRequest,
   humanDate,
   previewApproval,
+  previewLeave,
 } from './leave.service';
+import { holds, requestPermissions, requirePermission } from '../../accounts/rbac.service';
+import { decide } from '../workflow/workflow.engine';
+import { engineActorFromOffice } from '../workflow/workflow.actor';
 
 /**
  * Leave types, allocations, requests and holidays — admin portal, mounted at `/api/admin/hr`.
  *
  * Authenticates as an ADMINISTRATOR (see the note at the top of `hrAdmin.routes.ts`).
- * Reads are `requireRole('supervisor')`; writes are `requireRole('admin')` plus
+ * Reads need `hrm.leave.view`; decisions `hrm.leave.approve`; set-up `hrm.leave.manage`;
+ * applying for an employee `hrm.leave.create` (migration 044). Writes add
  * `requireCsrfForCookieSession`, and every write is audited with `recordAudit`.
  */
 export const hrLeaveAdminRouter = Router();
@@ -81,7 +95,7 @@ function parseId(value: string | undefined): number {
 }
 
 /** Minimum role plus CSRF for a cookie session. Same chain the other admin routers use. */
-const write = () => [requireRole('admin'), requireCsrfForCookieSession];
+const write = (permission: string) => [requirePermission(permission), requireCsrfForCookieSession];
 
 const currentYear = () => Number(companyToday().slice(0, 4));
 
@@ -116,7 +130,7 @@ const ACCRUAL_NOT_ALLOCATED =
 /** Every type, inactive ones included, so a retired type can be found and re-enabled. */
 hrLeaveAdminRouter.get(
   '/leave-types',
-  requireRole('supervisor'),
+  requirePermission('hrm.leave.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, items: await listLeaveTypes() });
   }),
@@ -124,7 +138,7 @@ hrLeaveAdminRouter.get(
 
 hrLeaveAdminRouter.post(
   '/leave-types',
-  ...write(),
+  ...write('hrm.leave.manage'),
   validateBody(createLeaveTypeSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as CreateLeaveTypeInput;
@@ -167,7 +181,7 @@ hrLeaveAdminRouter.post(
  */
 hrLeaveAdminRouter.patch(
   '/leave-types/:id',
-  ...write(),
+  ...write('hrm.leave.manage'),
   validateBody(updateLeaveTypeSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -266,7 +280,7 @@ hrLeaveAdminRouter.patch(
 /** One employee's balances for a year, each with the override behind it, if any. */
 hrLeaveAdminRouter.get(
   '/leave-allocations',
-  requireRole('supervisor'),
+  requirePermission('hrm.leave.view'),
   validateQuery(allocationQuerySchema),
   asyncHandler(async (_request, response) => {
     const { userId, year } = response.locals.query as z.infer<typeof allocationQuerySchema>;
@@ -289,7 +303,7 @@ hrLeaveAdminRouter.get(
  */
 hrLeaveAdminRouter.put(
   '/leave-allocations',
-  ...write(),
+  ...write('hrm.leave.manage'),
   validateBody(allocationSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as AllocationInput;
@@ -358,7 +372,7 @@ hrLeaveAdminRouter.put(
 /** The queue: pending first and oldest first within them, decided ones after. */
 hrLeaveAdminRouter.get(
   '/leave-requests',
-  requireRole('supervisor'),
+  requirePermission('hrm.leave.view'),
   validateQuery(adminRequestsQuerySchema),
   asyncHandler(async (_request, response) => {
     const { page, pageSize, ...filters } = response.locals.query as z.infer<typeof adminRequestsQuerySchema>;
@@ -370,15 +384,55 @@ hrLeaveAdminRouter.get(
 /** Just the pending count, for the nav badge. Registered before `/:id`. */
 hrLeaveAdminRouter.get(
   '/leave-requests/count',
-  requireRole('supervisor'),
+  requirePermission('hrm.leave.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, pending: await countPendingRequests() });
   }),
 );
 
+/**
+ * HR applying for an employee (migration 044): what it would cost and whether it would be
+ * accepted. Registered before `/:id`, like the count.
+ */
+hrLeaveAdminRouter.get(
+  '/leave-requests/preview',
+  requirePermission('hrm.leave.create'),
+  validateQuery(adminPreviewQuerySchema),
+  asyncHandler(async (_request, response) => {
+    const input = response.locals.query as z.infer<typeof adminPreviewQuerySchema>;
+    await onBehalfTarget(input.userId);
+    const preview = await previewLeave(
+      input.userId,
+      {
+        leaveTypeId: input.leaveTypeId,
+        startDate: input.startDate,
+        endDate: input.endDate ?? input.startDate,
+        halfDay: input.halfDay,
+        compOffEarnedOn: input.compOffEarnedOn,
+      },
+      HR_VOICE,
+    );
+    response.json({ success: true, ...preview });
+  }),
+);
+
+/** The weekly offs and holidays this employee worked and may still take compensatory leave for. */
+hrLeaveAdminRouter.get(
+  '/leave-requests/comp-off-days',
+  requirePermission('hrm.leave.create', 'hrm.leave.view'),
+  validateQuery(employeeQuerySchema),
+  asyncHandler(async (_request, response) => {
+    const { userId } = response.locals.query as z.infer<typeof employeeQuerySchema>;
+    const employee = await findEmployee(userId);
+    if (!employee) throw notFound('Employee not found.');
+    const [items, settings] = await Promise.all([freeCompOffDays(userId), getHrSettings()]);
+    response.json({ success: true, validityDays: settings.compOffValidityDays, items });
+  }),
+);
+
 hrLeaveAdminRouter.get(
   '/leave-requests/:id',
-  requireRole('supervisor'),
+  requirePermission('hrm.leave.view'),
   asyncHandler(async (request, response) => {
     const found = await findLeaveRequest(parseId(request.params.id));
     if (!found) throw notFound('Leave request not found.');
@@ -393,7 +447,7 @@ hrLeaveAdminRouter.get(
  */
 hrLeaveAdminRouter.get(
   '/leave-requests/:id/approval-preview',
-  requireRole('supervisor'),
+  requirePermission('hrm.leave.view'),
   validateQuery(approvalPreviewQuerySchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -405,25 +459,131 @@ hrLeaveAdminRouter.get(
 /** The audit's one-line range: `2026-11-10` or `2026-11-10 to 2026-11-12`. */
 const auditRange = (start: string, end: string) => `${start}${end !== start ? ` to ${end}` : ''}`;
 
+/* -------------------------------------------------------------------------- */
+/* Applying for an employee (migration 044)                                    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Applies FOR an employee: leave, work from home or field work. The request is the
+ * employee's — their balance, their list in the app — and records who raised it. It waits
+ * for a decision like any request, unless `approveNow`, which needs `hrm.leave.approve` as
+ * well and is audited as its own decision. 201 with the request; `approvalError` says why
+ * an approve-now did not go through (the request is then pending).
+ */
+hrLeaveAdminRouter.post(
+  '/leave-requests',
+  ...write('hrm.leave.create'),
+  validateBody(adminApplySchema),
+  asyncHandler(async (request, response) => {
+    const { userId, approveNow, note, ...input } = request.body as AdminApplyInput;
+
+    if (approveNow && !holds(await requestPermissions(request, 'hrm'), 'hrm.leave.approve')) {
+      throw forbidden('You can apply for leave for an employee, but not approve it. Leave "approve now" off.');
+    }
+    const employee = await onBehalfTarget(userId);
+
+    const creator = creatorFrom(request);
+    const created = await applyForLeave(userId, input, { creator, approveNow });
+    if (created.deduplicated) {
+      response.json({ success: true, request: created.request, deduplicated: true, approvalError: null });
+      return;
+    }
+
+    await recordAudit({
+      actor: request.actor!,
+      action: 'hr_leave_created_on_behalf',
+      entityType: 'hr_leave_request',
+      entityId: created.request.id,
+      summary: `Applied for ${created.request.leaveType.name} for ${employee.name} (${employee.employeeCode}): ${auditRange(
+        created.request.startDate,
+        created.request.endDate,
+      )}, ${dayCount(created.request.days)}`,
+      meta: {
+        userId,
+        leaveTypeId: input.leaveTypeId,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        halfDay: input.halfDay,
+        days: created.request.days,
+        reason: input.reason,
+      },
+      ipAddress: clientIp(request),
+    });
+
+    let result = created.request;
+    let approvalError: string | null = null;
+    if (approveNow) {
+      try {
+        const step = await decide('leave_request', created.request.id, await engineActorFromOffice(request), 'approve', note);
+        result = (await findLeaveRequest(created.request.id))!;
+        if (step.outcome !== 'final') {
+          // A later stage of its workflow still has to decide: it is pending, HR is told so,
+          // and the employee hears it was added for them.
+          approvalError = 'Approved for this stage; it now waits for the next stage of its workflow.';
+          await announceAddedLeave(created.request, creator);
+        }
+        const unpaid = result.unpaidDays ? `, ${dayCount(result.unpaidDays)} unpaid` : '';
+        await recordAudit({
+          actor: request.actor!,
+          action: step.outcome === 'final' ? 'hr_leave_approved' : 'hr_workflow_stage_approved',
+          entityType: 'hr_leave_request',
+          entityId: result.id,
+          summary: `Approved ${result.leaveType.name} for ${result.employeeName} (${auditRange(
+            result.startDate,
+            result.endDate,
+          )}${unpaid}), on applying for it`,
+          meta: { days: result.days, paidDays: result.paidDays, unpaidDays: result.unpaidDays, note, onBehalf: true },
+          ipAddress: clientIp(request),
+        });
+      } catch (error) {
+        // Applied, but refused approval: it stays pending, HR is shown why, and the employee
+        // gets the notice the approval would have replaced.
+        if (!(error instanceof HttpError)) throw error;
+        approvalError = error.message;
+        await announceAddedLeave(created.request, creator);
+      }
+    }
+
+    response.status(201).json({ success: true, request: result, deduplicated: false, approvalError });
+  }),
+);
+
 /**
  * Approves — as asked, or with other dates (fewer days, or moved), or for Earned Leave with
  * fewer days paid than the balance would cover. Days not paid are loss of pay.
  */
 hrLeaveAdminRouter.post(
   '/leave-requests/:id/approve',
-  ...write(),
+  ...write('hrm.leave.approve'),
   validateBody(approveSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
     const { note, startDate, endDate, paidDays } = request.body as ApproveInput;
 
-    const decided = await decideLeave(
-      id,
-      'approve',
-      { type: 'admin', id: request.actor!.id, name: request.actor!.name },
-      note,
-      { startDate, endDate, paidDays },
-    );
+    // Through the request's workflow (phase 6): their task, or HR's override.
+    const step = await decide('leave_request', id, await engineActorFromOffice(request), 'approve', note, {
+      startDate,
+      endDate,
+      paidDays,
+    });
+    const decided = (await findLeaveRequest(id))!;
+
+    if (step.outcome !== 'final') {
+      await recordAudit({
+        actor: request.actor!,
+        action: 'hr_workflow_stage_approved',
+        entityType: 'hr_leave_request',
+        entityId: id,
+        summary: `Approved a stage of ${decided.leaveType.name} for ${decided.employeeName} (${auditRange(
+          decided.startDate,
+          decided.endDate,
+        )})`,
+        meta: { note, outcome: step.outcome },
+        ipAddress: clientIp(request),
+      });
+      response.json({ success: true, request: decided, workflow: { outcome: step.outcome, via: step.via } });
+      return;
+    }
 
     const changed = decided.requested
       ? `, changed from ${auditRange(decided.requested.startDate, decided.requested.endDate)}`
@@ -445,28 +605,25 @@ hrLeaveAdminRouter.post(
         unpaidFrom: decided.unpaidFrom,
         requested: decided.requested,
         note,
+        ...(step.via === 'override' ? { override: true } : {}),
       },
       ipAddress: clientIp(request),
     });
 
-    response.json({ success: true, request: decided });
+    response.json({ success: true, request: decided, workflow: { outcome: step.outcome, via: step.via } });
   }),
 );
 
 hrLeaveAdminRouter.post(
   '/leave-requests/:id/reject',
-  ...write(),
+  ...write('hrm.leave.approve'),
   validateBody(decisionSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
     const { note } = request.body as DecisionInput;
 
-    const decided = await decideLeave(
-      id,
-      'reject',
-      { type: 'admin', id: request.actor!.id, name: request.actor!.name },
-      note,
-    );
+    await decide('leave_request', id, await engineActorFromOffice(request), 'reject', note);
+    const decided = (await findLeaveRequest(id))!;
 
     await recordAudit({
       actor: request.actor!,
@@ -501,7 +658,7 @@ async function accrualTypeOrFail() {
  */
 hrLeaveAdminRouter.get(
   '/leave-ledger',
-  requireRole('supervisor'),
+  requirePermission('hrm.leave.view'),
   validateQuery(ledgerQuerySchema),
   asyncHandler(async (_request, response) => {
     const { userId, page, pageSize } = response.locals.query as z.infer<typeof ledgerQuerySchema>;
@@ -518,7 +675,7 @@ hrLeaveAdminRouter.get(
  */
 hrLeaveAdminRouter.post(
   '/leave-ledger/adjustments',
-  ...write(),
+  ...write('hrm.leave.manage'),
   validateBody(ledgerAdjustmentSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as LedgerAdjustmentInput;
@@ -569,7 +726,7 @@ hrLeaveAdminRouter.post(
 
 hrLeaveAdminRouter.get(
   '/holidays',
-  requireRole('supervisor'),
+  requirePermission('hrm.leave.view'),
   validateQuery(yearQuerySchema),
   asyncHandler(async (_request, response) => {
     const { year } = response.locals.query as z.infer<typeof yearQuerySchema>;
@@ -598,7 +755,7 @@ function isDuplicateKey(error: unknown): boolean {
  */
 hrLeaveAdminRouter.post(
   '/holidays',
-  ...write(),
+  ...write('hrm.leave.manage'),
   validateBody(holidaySchema),
   asyncHandler(async (request, response) => {
     const input = request.body as z.infer<typeof holidaySchema>;
@@ -629,7 +786,7 @@ hrLeaveAdminRouter.post(
 
 hrLeaveAdminRouter.patch(
   '/holidays/:id',
-  ...write(),
+  ...write('hrm.leave.manage'),
   validateBody(updateHolidaySchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -664,7 +821,7 @@ hrLeaveAdminRouter.patch(
 
 hrLeaveAdminRouter.delete(
   '/holidays/:id',
-  ...write(),
+  ...write('hrm.leave.manage'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
 

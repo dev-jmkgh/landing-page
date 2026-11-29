@@ -3,16 +3,22 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Spinner } from '@/components/admin/Loader';
 import { Icon } from '@/components/ui/Icon';
+import type { HrPaginated } from '@/lib/hr';
 import { leaveAdminApi, type HrEmployeeOption } from '@/lib/hrLeave';
 import { Tag } from '../../telecalling/shared';
 import { isAbort, readFailure } from './shared';
 
 /**
- * Chooses one HR employee by searching the directory (`GET /admin/hr/employees?q`).
+ * Chooses one HR employee by searching the directory (`GET /admin/hr/employees?q`), or
+ * any other source given as `search` — the on-behalf picker's own list, for example.
  *
  * A search, not a dropdown of everyone: the directory is paged on the server and the
  * screens never gather all of it. One page of eight matches is shown, with the total, so
  * "type more" is an instruction rather than a guess.
+ *
+ * `browse` shows the first page before anything is typed and pages through the matches
+ * (Previous / Next, one server page at a time) — for a form whose first step is "who is
+ * this for", where scrolling the list is as natural as typing a name.
  *
  * Keyboard: ArrowDown moves from the box into the matches, ArrowUp/ArrowDown move
  * between them, Escape closes the list and returns to the box. The match count is
@@ -23,6 +29,16 @@ import { isAbort, readFailure } from './shared';
  */
 
 const PAGE_SIZE = 8;
+
+/** One page of employees matching `q` (all of them, in order, when `q` is left out). */
+export type EmployeeSearch = (
+  query: { q?: string; page: number; pageSize: number },
+  signal?: AbortSignal,
+) => Promise<HrPaginated<HrEmployeeOption>>;
+
+/** The default source: approved accounts in the directory. */
+const directorySearch: EmployeeSearch = (query, signal) =>
+  leaveAdminApi.searchEmployees({ q: query.q ?? '', page: query.page, pageSize: query.pageSize }, signal);
 
 export function EmployeePicker({
   label,
@@ -35,6 +51,9 @@ export function EmployeePicker({
   inline = false,
   placeholder = 'Name, email or employee code',
   changeLabel = 'Change',
+  search = directorySearch,
+  browse = false,
+  autoFocus = false,
 }: {
   label: string;
   value: HrEmployeeOption | null;
@@ -47,6 +66,12 @@ export function EmployeePicker({
   placeholder?: string;
   /** The chosen name's button: "Change" in a form, "Clear" on a filter. */
   changeLabel?: string;
+  /** Where the matches come from. Read through a ref, so an inline function is fine. */
+  search?: EmployeeSearch;
+  /** List the first page before anything is typed, and page through the matches. */
+  browse?: boolean;
+  /** Focus the box once the surrounding dialog has opened. */
+  autoFocus?: boolean;
 }) {
   const uid = useId();
   const inputId = `${uid}-input`;
@@ -55,10 +80,14 @@ export function EmployeePicker({
   const errorId = `${uid}-error`;
 
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
   const [open, setOpen] = useState(false);
-  const [results, setResults] = useState<{ query: string; items: HrEmployeeOption[]; total: number } | null>(
-    null,
-  );
+  const [results, setResults] = useState<{
+    query: string;
+    items: HrEmployeeOption[];
+    total: number;
+    page: number;
+  } | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
@@ -67,6 +96,22 @@ export function EmployeePicker({
   const listRef = useRef<HTMLUListElement | null>(null);
   /** Set by "Change", so the box that replaces the chosen name takes focus. */
   const focusAfterClear = useRef(false);
+  /** The source, read at request time so a caller's inline function does not refetch every render. */
+  const searchRef = useRef(search);
+  useEffect(() => {
+    searchRef.current = search;
+  });
+  /** The term last asked for: a new term waits for typing to settle, a page turn does not. */
+  const lastTerm = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!autoFocus) return undefined;
+    // Deferred: the dialog shell focuses its own panel after this effect has run.
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+    // Once, on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (value === null && focusAfterClear.current) {
@@ -80,7 +125,9 @@ export function EmployeePicker({
 
     const term = query.trim();
     // One character matches half the directory; wait for something worth searching for.
-    if (term.length < 2) {
+    // Browsing pages through everyone anyway, so any term (or none) is worth asking.
+    if (!browse && term.length < 2) {
+      lastTerm.current = null;
       setResults(null);
       setSearching(false);
       setSearchError(null);
@@ -88,14 +135,16 @@ export function EmployeePicker({
     }
 
     const controller = new AbortController();
+    const delay = lastTerm.current === term ? 0 : 300;
     const timer = window.setTimeout(() => {
+      lastTerm.current = term;
       setSearching(true);
       setSearchError(null);
 
-      leaveAdminApi
-        .searchEmployees({ q: term, pageSize: PAGE_SIZE }, controller.signal)
-        .then((page) => {
-          setResults({ query: term, items: page.items, total: page.total });
+      searchRef
+        .current({ q: term || undefined, page, pageSize: PAGE_SIZE }, controller.signal)
+        .then((result) => {
+          setResults({ query: term, items: result.items, total: result.total, page: result.page });
           setOpen(true);
         })
         .catch((caught: unknown) => {
@@ -107,17 +156,19 @@ export function EmployeePicker({
           // A newer keystroke owns the spinner now.
           if (!controller.signal.aborted) setSearching(false);
         });
-    }, 300);
+    }, delay);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, value, onUnauthorized]);
+  }, [query, page, value, browse, onUnauthorized]);
 
   const choose = (option: HrEmployeeOption) => {
     onChange(option);
     setQuery('');
+    setPage(1);
+    lastTerm.current = null;
     setResults(null);
     setOpen(false);
   };
@@ -217,8 +268,16 @@ export function EmployeePicker({
     : results === null
       ? ''
       : results.items.length === 0
-        ? `No employee matches “${results.query}”.`
-        : `${results.total} ${results.total === 1 ? 'employee matches' : 'employees match'}.`;
+        ? results.query
+          ? `No employee matches “${results.query}”.`
+          : 'No employees to choose from.'
+        : results.query
+          ? `${results.total} ${results.total === 1 ? 'employee matches' : 'employees match'}.`
+          : `${results.total} ${results.total === 1 ? 'employee' : 'employees'}.`;
+
+  const pageCount = results ? Math.max(1, Math.ceil(results.total / PAGE_SIZE)) : 1;
+  const firstShown = results ? (results.page - 1) * PAGE_SIZE + 1 : 0;
+  const lastShown = results ? firstShown + results.items.length - 1 : 0;
 
   return (
     <div
@@ -247,6 +306,7 @@ export function EmployeePicker({
           aria-controls={showList ? listId : undefined}
           onChange={(event) => {
             setQuery(event.target.value);
+            setPage(1);
             setOpen(true);
           }}
           onFocus={() => {
@@ -277,7 +337,8 @@ export function EmployeePicker({
         >
           {results.items.length === 0 ? (
             <p className="hrl-picker__empty">
-              No employee matches “{results.query}”. Only approved accounts are listed.
+              {results.query ? `No employee matches “${results.query}”.` : 'No employees to choose from.'} Only
+              approved accounts are listed.
             </p>
           ) : (
             <ul ref={listRef} id={listId} className="hrl-picker__list" aria-label={`Employees matching ${results.query}`}>
@@ -305,7 +366,33 @@ export function EmployeePicker({
               ))}
             </ul>
           )}
-          {results.total > results.items.length ? (
+          {browse && results.total > PAGE_SIZE ? (
+            <div className="hrl-picker__pager">
+              <span>
+                {firstShown}–{lastShown} of {results.total}
+              </span>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                disabled={searching || results.page <= 1}
+                onClick={() => setPage(Math.max(1, results.page - 1))}
+                aria-label="Previous employees"
+              >
+                <Icon name="arrowLeft" size={14} />
+                Previous
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                disabled={searching || results.page >= pageCount}
+                onClick={() => setPage(Math.min(pageCount, results.page + 1))}
+                aria-label="Next employees"
+              >
+                Next
+                <Icon name="arrowRight" size={14} />
+              </button>
+            </div>
+          ) : !browse && results.total > results.items.length ? (
             <p className="hrl-picker__more">
               Showing {results.items.length} of {results.total}. Type more of the name, email or
               code to narrow it down.

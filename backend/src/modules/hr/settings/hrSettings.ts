@@ -32,6 +32,12 @@ export type HrSettings = {
    * must be taken by, 1 to 365. A worked day older than this has lapsed.
    */
   compOffValidityDays: number;
+  /**
+   * Permission (a few hours off within a working day, migration 044): the minutes each
+   * employee may take in a calendar month, pending and approved together. 0 turns
+   * Permission off — the app stops offering it.
+   */
+  permissionMinutesPerMonth: number;
 };
 
 export const HR_SETTING_KEYS = {
@@ -39,11 +45,22 @@ export const HR_SETTING_KEYS = {
   defaultWeeklyOff: 'default_weekly_off',
   payrollCycleStartDay: 'payroll_cycle_start_day',
   compOffValidityDays: 'comp_off_validity_days',
+  permissionMinutesPerMonth: 'permission_minutes_per_month',
 } as const;
 
 const DEFAULT_WEEKLY_OFF: Weekday[] = ['sun'];
 
 export const COMP_OFF_VALIDITY = { min: 1, max: 365, default: 30 } as const;
+
+/** Up to 40 hours a month, in whole minutes; 4 hours until HR says otherwise. */
+export const PERMISSION_MONTHLY_MINUTES = { min: 0, max: 2400, default: 240 } as const;
+
+function validPermissionMinutes(value: string | number | null | undefined): number {
+  const minutes = value === null || value === undefined || value === '' ? NaN : Number(value);
+  return Number.isInteger(minutes) && minutes >= PERMISSION_MONTHLY_MINUTES.min && minutes <= PERMISSION_MONTHLY_MINUTES.max
+    ? minutes
+    : PERMISSION_MONTHLY_MINUTES.default;
+}
 
 function validCycleDay(value: string | number | null | undefined): number {
   const day = Number(value);
@@ -87,6 +104,7 @@ export async function getHrSettings(): Promise<HrSettings> {
       : DEFAULT_WEEKLY_OFF,
     payrollCycleStartDay: validCycleDay(map.get(HR_SETTING_KEYS.payrollCycleStartDay)),
     compOffValidityDays: validCompOffDays(map.get(HR_SETTING_KEYS.compOffValidityDays)),
+    permissionMinutesPerMonth: validPermissionMinutes(map.get(HR_SETTING_KEYS.permissionMinutesPerMonth)),
   };
 }
 
@@ -111,6 +129,12 @@ export async function updateHrSettings(
   }
   if (patch.compOffValidityDays !== undefined) {
     writes.push([HR_SETTING_KEYS.compOffValidityDays, String(validCompOffDays(patch.compOffValidityDays))]);
+  }
+  if (patch.permissionMinutesPerMonth !== undefined) {
+    writes.push([
+      HR_SETTING_KEYS.permissionMinutesPerMonth,
+      String(validPermissionMinutes(patch.permissionMinutesPerMonth)),
+    ]);
   }
 
   for (const [key, value] of writes) {

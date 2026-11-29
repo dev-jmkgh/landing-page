@@ -2,7 +2,8 @@ import type { PoolConnection } from 'mysql2/promise';
 import { withTransaction } from '../../../db/pool';
 import { badRequest, notFound } from '../../../utils/httpError';
 import { logger } from '../../../utils/logger';
-import { canActOnOwner, hasRole, ownershipScope, type Actor, type OwnershipScope } from '../actor';
+import { can } from '../../accounts/rbac.service';
+import { canActOnOwner, ownershipScope, type Actor, type OwnershipScope } from '../actor';
 import { recordActivityTx } from '../activity/activity.repository';
 import { formatCompanyDateTime } from '../companyTime';
 import { companyPhoneHolder, findEmployeeCompanyLine } from '../employees/employee.repository';
@@ -1032,7 +1033,7 @@ export async function recordCallByClientUuid(
   if (!parsed.success) throw notFound('Call not found.');
 
   const call = await findCallByClientUuid(parsed.data);
-  if (!call || (call.userId !== actor.id && !hasRole(actor, 'supervisor'))) {
+  if (!call || (call.userId !== actor.id && !can(actor, 'telecalling.calls.view_all'))) {
     throw notFound('Call not found.');
   }
 

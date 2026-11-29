@@ -1,5 +1,6 @@
 import { adminRequest } from './api';
 import type { HrPaginated } from './hr';
+import type { ApproveWorkflowResult } from './hrWorkflow';
 
 /**
  * The HR leave admin API: leave requests, balances and allocations, leave types and the
@@ -144,8 +145,48 @@ export type LeaveRequest = {
   reviewedAt: string | null;
   reviewNote: string | null;
   cancelledAt: string | null;
+  /** 'on_behalf' when HR applied for it for the employee, with who did. */
+  createdVia: 'self' | 'on_behalf';
+  createdByName: string | null;
   createdAt: string;
   canCancel: boolean;
+};
+
+/**
+ * A weekly off or holiday the employee worked that still earns compensatory leave: a
+ * request for a compensatory day off names one of these.
+ */
+export type CompOffDay = {
+  date: string;
+  reason: 'weekly_off' | 'holiday';
+  holidayName: string | null;
+  workedMinutes: number;
+  requiredMinutes: number;
+  /** The last date the day off may be taken. */
+  useBy: string;
+};
+
+/** What applying for an employee would cost, and every reason it would be refused. */
+export type LeavePreview = {
+  days: number;
+  excluded: Array<{ date: string; reason: 'holiday' | 'weekly_off' | 'not_employed'; name?: string }>;
+  tracked: boolean;
+  balanceAfter: null;
+  problems: string[];
+};
+
+/** HR applying for an employee. `approveNow` needs the approve permission as well. */
+export type LeaveApplyInput = {
+  userId: number;
+  leaveTypeId: number;
+  startDate: string;
+  endDate: string;
+  halfDay: HalfDay;
+  reason: string;
+  clientKey: string;
+  compOffEarnedOn?: string | null;
+  approveNow: boolean;
+  note?: string;
 };
 
 export type Holiday = { id: number; date: string; name: string; isOptional: boolean };
@@ -296,12 +337,15 @@ export const leaveAdminApi = {
   /**
    * Approves — as asked, or with other dates, or (Earned Leave) with fewer days paid. Fields
    * left out keep the request as asked; days not paid are loss of pay.
+   *
+   * Through the request's approval workflow: `workflow.outcome` other than `final` means
+   * this passed one stage and the request is still pending.
    */
   approve: (id: number, note?: string | null, changes: ApprovalChanges = {}) =>
-    adminRequest<{ request: LeaveRequest }>(`${BASE}/leave-requests/${id}/approve`, {
+    adminRequest<{ request: LeaveRequest; workflow?: ApproveWorkflowResult }>(`${BASE}/leave-requests/${id}/approve`, {
       method: 'POST',
       body: { ...noteBody(note), ...changes },
-    }).then((r) => r.request),
+    }),
 
   /** What approving with these changes would do, and every reason it would be refused. */
   approvalPreview: (id: number, changes: ApprovalChanges, signal?: AbortSignal) =>
@@ -319,6 +363,38 @@ export const leaveAdminApi = {
       method: 'POST',
       body: noteBody(note),
     }).then((r) => r.request),
+
+  /* ---- applying for an employee ---- */
+
+  /** The days it would cost and every reason it would be refused, before HR confirms. */
+  previewForEmployee: (
+    query: {
+      userId: number;
+      leaveTypeId: number;
+      startDate: string;
+      endDate: string;
+      halfDay: HalfDay;
+      compOffEarnedOn?: string;
+    },
+    signal?: AbortSignal,
+  ) => adminRequest<LeavePreview>(`${BASE}/leave-requests/preview${hrQuery(query)}`, { signal }),
+
+  /** The worked weekly offs and holidays the employee may still take compensatory leave for. */
+  compOffDays: (userId: number, signal?: AbortSignal) =>
+    adminRequest<{ validityDays: number; items: CompOffDay[] }>(
+      `${BASE}/leave-requests/comp-off-days${hrQuery({ userId })}`,
+      { signal },
+    ),
+
+  /**
+   * Applies for an employee. `approvalError` set means it was applied for but could not be
+   * approved at once: it is waiting for a decision.
+   */
+  applyForEmployee: (body: LeaveApplyInput) =>
+    adminRequest<{ request: LeaveRequest; deduplicated: boolean; approvalError?: string | null }>(
+      `${BASE}/leave-requests`,
+      { method: 'POST', body },
+    ),
 
   /* ---- balances ---- */
 

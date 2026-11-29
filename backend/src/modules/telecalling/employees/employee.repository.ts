@@ -394,6 +394,8 @@ export async function reopenRegistration(id: number): Promise<boolean> {
 }
 
 export type InsertEmployeeData = {
+  /** The person's JMK account (migration 040), claimed in the same transaction. */
+  accountId: number;
   employeeCode: string;
   name: string;
   email: string;
@@ -405,8 +407,8 @@ export type InsertEmployeeData = {
   createdBy: number | null;
 };
 
-export async function insertEmployee(data: InsertEmployeeData): Promise<number> {
-  const result = await execute(
+export async function insertEmployee(connection: PoolConnection, data: InsertEmployeeData): Promise<number> {
+  const [result] = await connection.execute<ResultSetHeader>(
     /*
      * approval_status and email_verified_at are stated EXPLICITLY rather than left to the
      * column defaults.
@@ -421,10 +423,11 @@ export async function insertEmployee(data: InsertEmployeeData): Promise<number> 
      * NOW() is UTC here: the pool pins every session to +00:00 (`db/pool.ts`).
      */
     `INSERT INTO telecaller_users
-       (employee_code, name, email, phone, company_phone, password_hash, role, created_by,
+       (account_id, employee_code, name, email, phone, company_phone, password_hash, role, created_by,
         approval_status, approved_at, email_verified_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', NOW(), NOW())`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', NOW(), NOW())`,
     [
+      data.accountId,
       data.employeeCode,
       data.name,
       data.email,

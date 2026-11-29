@@ -26,8 +26,13 @@ const SECTIONS = [
   { id: 'employee', title: 'Employees: using the HR app' },
   { id: 'manager', title: 'Team managers and HR admins in the app' },
   { id: 'earned-leave', title: 'Earned Leave: credit and approval' },
+  { id: 'permission', title: 'Permission: a few hours off' },
+  { id: 'on-behalf', title: 'HR raising requests for an employee' },
+  { id: 'website', title: 'The website for everyone: My HR and approvals' },
+  { id: 'workflows', title: 'Who approves: workflows, stand-ins and reporting lines' },
+  { id: 'request-types', title: 'Request types: HR’s own kinds of request' },
   { id: 'portal', title: 'The admin portal (HR)' },
-  { id: 'access', title: 'Giving someone admin portal access' },
+  { id: 'access', title: 'Admin portal access, and which apps people can open' },
   { id: 'setup', title: 'First-time setup' },
   { id: 'monthly', title: 'Payroll: how a pay period works' },
   { id: 'automatic', title: 'What happens automatically' },
@@ -76,12 +81,12 @@ export default function KnowledgeBasePage() {
               <tbody>
                 <tr>
                   <td><strong>Employee</strong></td>
-                  <td>HR mobile app</td>
+                  <td>HR mobile app, or the website (My HR)</td>
                   <td>Their own attendance, leave, payslips, HR requests, documents and profile.</td>
                 </tr>
                 <tr>
                   <td><strong>Team manager</strong> (app role “HR manager”)</td>
-                  <td>HR mobile app</td>
+                  <td>HR mobile app, or the website (My HR, Approvals)</td>
                   <td>
                     Everything an employee can, plus approve their <em>direct reports’</em> work
                     from home, field work and attendance corrections, see their leave requests,
@@ -110,14 +115,17 @@ export default function KnowledgeBasePage() {
             </table>
           </div>
           <p className="kb__note">
-            The app and the portal are separate. Giving someone the “HR admin” role in the app
-            lets them approve in the app; it does not let them into the admin portal. See{' '}
-            <a href="#access">Giving someone admin portal access</a>.
+            Every employee can sign in on the website for My HR. The HR pages of the portal need an
+            HR office role. Giving someone the “HR admin” role in the app lets them approve; it does
+            not open the HR pages. See <a href="#website">The website for everyone</a> and{' '}
+            <a href="#access">Admin portal access</a>.
           </p>
           <p className="kb__note">
-            The HR app and the telecaller app are separate products with separate accounts. A
-            telecaller who also needs the HR app has an HR account of their own, with its own
-            password. They appear under HR → Employees only once that account exists.
+            Each person has one JMK account: one email and one password for every JMK app they
+            use. A telecaller who also needs the HR app signs up in it with the same email and
+            the password they already use, or HR adds them. They appear under HR → Employees
+            once they have been added to HR, and each app still approves, switches off or
+            deletes them on its own.
           </p>
         </section>
 
@@ -205,6 +213,11 @@ export default function KnowledgeBasePage() {
             </li>
             <li>Track requests, cancel pending ones (or approved ones not yet started), and see the holiday calendar.</li>
             <li>
+              <strong>Permission:</strong> a few hours off within a working day — a bank visit, a
+              school meeting — with a from and to time and a reason. HR decides it (see{' '}
+              <a href="#permission">Permission</a>).
+            </li>
+            <li>
               <strong>Compensatory leave:</strong> working a full day on a weekly off or a holiday
               (at least the shift’s full-day hours) earns one day off. The employee picks the day
               they worked and the day they want off, in one request; it must be taken within 30
@@ -224,7 +237,9 @@ export default function KnowledgeBasePage() {
             <li>
               Raise a request: <em>Update my details</em> (phone, address, emergency contact,
               date of birth — HR applies it), a letter, a pay question, an attendance, leave or IT
-              issue, or anything else. Each request is a conversation with HR.
+              issue, one of the kinds HR has added (see{' '}
+              <a href="#request-types">Request types</a>), or anything else. Each request is a
+              conversation with HR.
             </li>
             <li>Documents HR has shared — with everyone (a policy) or personally (an offer letter).</li>
             <li>
@@ -268,6 +283,13 @@ export default function KnowledgeBasePage() {
             → Edit record → Manager). An HR admin’s team is everyone. Nobody can approve their
             own request. A role change takes effect the next time the person’s app refreshes its
             sign-in (within a few minutes, or on next sign-in).
+          </p>
+          <p>
+            <strong>Approvals</strong> lists everything waiting for the person, whatever the request
+            and whoever it belongs to. It follows the approval workflows (see{' '}
+            <a href="#workflows">Who approves</a>). With the workflows as they come, that is the
+            team&apos;s requests above. If HR changes a workflow, it can also include requests at a
+            later stage, from a department they head, or as someone&apos;s stand-in.
           </p>
         </section>
 
@@ -330,6 +352,209 @@ export default function KnowledgeBasePage() {
           </ul>
         </section>
 
+        {/* ------------------------------------------------------- permission */}
+        <section id="permission">
+          <h2>Permission: a few hours off</h2>
+          <p>
+            Permission is time off <strong>within a working day</strong> — say 10:00 to 12:00 — not
+            leave. The employee works the rest of the day.
+          </p>
+          <ul>
+            <li>
+              <strong>Asking:</strong> in the HR app, with the day, a from and to time (at least 15
+              minutes) and a reason; up to 30 days back or 90 days ahead. Weekly offs, holidays and
+              days already on leave need no permission and are refused.
+            </li>
+            <li>
+              <strong>The monthly hours:</strong> HR sets how many hours each employee may take in a
+              calendar month (Organisation → HR settings, e.g. 4h). Approved and waiting requests count
+              together. 0h switches Permission off. Employees see the policy, not what is left of it.
+            </li>
+            <li>
+              <strong>Deciding:</strong> HR approves or rejects in the portal (Permission). The
+              dialog shows the employee&apos;s month — the allowance, what is approved, what is waiting
+              and what is left. An approval that would take them past the allowance is refused.
+            </li>
+            <li>
+              <strong>How it counts:</strong> approved hours count as worked when the day is judged,
+              so the day is not marked as a half day or absent because of them. A permission that
+              starts at the beginning of the shift also excuses arriving late until it ends.
+            </li>
+            <li>
+              The employee can cancel a pending request, or an approved one for a later day.
+            </li>
+          </ul>
+        </section>
+
+        {/* -------------------------------------------------------- on behalf */}
+        <section id="on-behalf">
+          <h2>HR raising requests for an employee</h2>
+          <p>
+            When somebody rings in sick, forgets a punch or asks for a letter at the desk, HR can
+            raise it for them in the portal: <strong>Apply for an employee</strong> under Leave and
+            Permission, <strong>Raise for an employee</strong> under Corrections and Requests. Choose
+            the employee first, then fill in the form. For leave and permission the portal checks the
+            request as you type — the working days, the monthly hours, and anything that would stop it.
+          </p>
+          <ul>
+            <li>
+              The request is the <strong>employee&apos;s</strong>: it shows in their HR app, counts
+              against their balance or allowance, and they are told about it.
+            </li>
+            <li>
+              It waits for a decision like any other request. Someone who may also approve can tick{' '}
+              <strong>Approve now</strong> (with an optional note); if the approval cannot go through,
+              the request is still added and waits, and the portal says why.
+            </li>
+            <li>
+              <strong>“Added by …”</strong> on the request, in the portal lists and details, shows who
+              raised it. The audit log records it too.
+            </li>
+            <li>
+              Profile changes are not raised as requests: edit the employee&apos;s record instead.
+            </li>
+          </ul>
+        </section>
+
+        {/* ---------------------------------------------------------- website */}
+        <section id="website">
+          <h2>The website for everyone: My HR and approvals</h2>
+          <p>
+            Everyone with a JMK account signs in on the website with the same email and password they
+            use in the apps. What they see depends on what their account can open.
+          </p>
+          <ul>
+            <li>
+              <strong>My HR</strong> — for every employee. It covers their day, attendance, leave,
+              Permission, attendance corrections, HR requests, payslips and notifications, as in the
+              HR app. Checking in and out stays in the app on the phone, because it uses the
+              phone&apos;s location.
+            </li>
+            <li>
+              <strong>Home</strong> adapts to the person. A team manager also sees their team&apos;s
+              day and what is waiting for their approval. HR staff get a link to the HR pages.
+            </li>
+            <li>
+              <strong>Approvals</strong> — for anyone who approves. It shows the same list as in the
+              app, with approve or reject and the request&apos;s progress. HR office staff find it
+              under <strong>HR management → Approvals</strong>; a team manager finds it under My HR.
+            </li>
+            <li>
+              <strong>The HR pages</strong> of the portal (HR management) open for whoever holds an
+              HR office role, whether or not they also work in Telecalling. Someone in the HR office
+              who only approves and manages, with no HR profile of their own, sees no My HR.
+            </li>
+            <li>
+              Someone with nothing on the website, such as a telecaller, is told to use the app on
+              their phone.
+            </li>
+          </ul>
+        </section>
+
+        {/* -------------------------------------------------------- workflows */}
+        <section id="workflows">
+          <h2>Who approves: workflows, stand-ins and reporting lines</h2>
+          <p>
+            Each kind of request has an <strong>approval workflow</strong> (HR → Workflows). Out of
+            the box they work exactly as before:
+          </p>
+          <ul>
+            <li>Leave and Permission go to HR.</li>
+            <li>
+              Work from home, field work and attendance corrections go to the reporting manager, or
+              to an HR admin in the app. When there is no manager, they go to HR.
+            </li>
+          </ul>
+          <p>HR can change who approves:</p>
+          <ul>
+            <li>
+              <strong>Stages</strong>: up to six, in order — for example the manager, then HR. A
+              stage can need one approver, or everyone in it.
+            </li>
+            <li>
+              <strong>Approvers</strong>: the reporting manager, a manager further up, the head of
+              the employee&apos;s department, named people, an approval group, or everyone who holds a
+              given permission.
+            </li>
+            <li>
+              <strong>Which workflow applies</strong>: a workflow can apply only when its conditions
+              hold, such as more than 3 days, a department, or raised by HR. The highest priority
+              wins; otherwise the default applies.
+            </li>
+            <li>
+              <strong>When nobody can take a stage</strong> (no manager, no department head), the
+              fallback you choose takes it, and otherwise HR does. A request is never left with no
+              one.
+            </li>
+            <li>
+              <strong>Escalation</strong>: a request left waiting longer than the hours you set is
+              also sent to someone else. The first approver can still act on it.
+            </li>
+            <li>
+              A change to a workflow applies to new requests. Requests already waiting keep the
+              workflow they started with.
+            </li>
+          </ul>
+          <p>
+            Each request shows its <strong>approval progress</strong>: the stages, who it is waiting
+            for, and who did what. The employee sees it on their request. Nobody can approve their
+            own request. HR office admins can still decide any request at any stage; that is the
+            “Decide any request at any stage” permission, and it is recorded as such.
+          </p>
+          <p>
+            <strong>Stand-ins</strong>: an approver who will be away can name someone to act on
+            their approvals for a stretch of days (Approvals → My stand-in, in the app or on the
+            website). HR can also name one under HR → Reporting lines. The stand-in sees those
+            requests marked as standing in, and the history says so.
+          </p>
+          <p>
+            <strong>Reporting lines</strong> (HR → Reporting lines) shows who reports to whom, a
+            level at a time. Department heads are set under HR → Organisation. The manager itself
+            is still set on the employee&apos;s record.
+          </p>
+        </section>
+
+        {/* ---------------------------------------------------- request types */}
+        <section id="request-types">
+          <h2>Request types: HR&apos;s own kinds of request</h2>
+          <p>
+            Besides the kinds every company starts with (a letter, pay, attendance, leave, IT, something
+            else), HR can add its own — a salary advance, a laptop, travel — under{' '}
+            <strong>HR → Workflows → Request types</strong>. Each one has:
+          </p>
+          <ul>
+            <li>
+              <strong>A name and a description</strong>, which employees see when they choose what to ask for.
+            </li>
+            <li>
+              <strong>A short form</strong> of up to 15 questions: short or long text, a number, a date, yes or no,
+              or a choice from a list. A question can be required. With no questions, the employee writes a
+              subject and the details.
+            </li>
+            <li>
+              <strong>Approval</strong>: it goes straight to HR, or it needs approval first. A new type that needs
+              approval goes to the employee&apos;s reporting manager first (HR when there is none). Use{' '}
+              <strong>Edit approval steps</strong> to change who approves and add more steps, as for leave. The
+              steps can depend on the answers, for example an amount of more than 50,000 also going to a
+              department head.
+            </li>
+            <li>
+              <strong>After approval</strong>: HR then handles it in Requests, or approval completes it.
+            </li>
+            <li>
+              <strong>On or off</strong>: a type that is switched off is no longer offered. A type HR added can be
+              deleted until a request has been raised with it; after that, switch it off instead. The built-in
+              kinds can be renamed or switched off but not deleted, and Profile update stays as it is.
+            </li>
+          </ul>
+          <p>
+            Employees raise these in the HR app or under My HR → Requests. While a request waits for approval
+            it shows <em>Waiting for approval</em>, and its progress is on the request. Approvers decide it in{' '}
+            <strong>Approvals</strong> (filter <em>Other requests</em>), like leave; HR cannot move it in
+            Requests until it is approved. If it is declined, the employee is told with the approver&apos;s note.
+          </p>
+        </section>
+
         {/* ----------------------------------------------------------- portal */}
         <section id="portal">
           <h2>The admin portal (HR)</h2>
@@ -371,21 +596,33 @@ export default function KnowledgeBasePage() {
                 </tr>
                 <tr>
                   <td><strong>Corrections</strong></td>
-                  <td>Approve or reject employees’ attendance correction requests.</td>
+                  <td>
+                    Approve or reject employees’ attendance correction requests, or raise one for an
+                    employee.
+                  </td>
                 </tr>
                 <tr>
                   <td><strong>Leave</strong></td>
                   <td>
                     Approve leave — as asked, for other dates, or with fewer days paid — or reject
-                    it; each employee’s Earned Leave balance and ledger, with adjustments; leave
-                    types; holidays.
+                    it; apply for leave for an employee; each employee’s Earned Leave balance and
+                    ledger, with adjustments; leave types; holidays.
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>Permission</strong></td>
+                  <td>
+                    Approve or reject requests for a few hours off within a working day, with the
+                    employee’s hours for that month in view; apply for one for an employee.
                   </td>
                 </tr>
                 <tr>
                   <td><strong>Requests</strong></td>
                   <td>
-                    Reply to HR requests and move them through in progress, resolved or rejected.
-                    Resolving a profile update applies the change to the employee’s record.
+                    Reply to HR requests and move them through in progress, resolved or rejected;
+                    raise one for an employee; filter by request type. Resolving a profile update
+                    applies the change to the employee’s record. A request waiting for approval is
+                    decided under Approvals first.
                   </td>
                 </tr>
                 <tr>
@@ -421,8 +658,8 @@ export default function KnowledgeBasePage() {
                   <td><strong>Organisation</strong></td>
                   <td>
                     Departments and designations; HR settings — the date attendance tracking
-                    starts, the default weekly off, and how many days compensatory leave can be
-                    used within.
+                    starts, the default weekly off, how many days compensatory leave can be used
+                    within, and how many hours of permission each employee may take a month.
                   </td>
                 </tr>
                 <tr>
@@ -436,7 +673,7 @@ export default function KnowledgeBasePage() {
 
         {/* ----------------------------------------------------------- access */}
         <section id="access">
-          <h2>Giving someone admin portal access</h2>
+          <h2>Admin portal access, and which apps people can open</h2>
           <p>
             A portal login is created by a developer on the server, from the backend folder.
             The first command creates the login and asks for a password; the second gives it a
@@ -453,6 +690,61 @@ export default function KnowledgeBasePage() {
             the telecalling admin screens, because the portal has one administrator identity for
             both.
           </p>
+          <p>
+            Anyone with a JMK account can also sign in with their own email and password. They see
+            only what their roles open: My HR for every employee, and the HR or Telecalling pages for
+            those whose roles include them.
+          </p>
+          <h3>Which apps someone can open</h3>
+          <p>
+            Each person has one JMK account. Under <strong>Administration → Accounts &amp; access</strong>,
+            an administrator sees everyone and the apps they can open: HR Management, Telecalling and
+            Website enquiries. Access follows the person&apos;s profile in each app until you change it there.
+          </p>
+          <ul>
+            <li>
+              <strong>Switch off</strong> an app and the person is signed out of it at once, on their
+              phone and in any open browser tab. Their other apps carry on.
+            </li>
+            <li>
+              <strong>Switch off account</strong> signs them out of everything and stops every sign-in
+              until it is switched back on.
+            </li>
+            <li>
+              <strong>Sign out everywhere</strong> ends every session without changing anything else;
+              they sign in again with their password.
+            </li>
+          </ul>
+          <p>
+            Nobody can change their own access, and the main administrator&apos;s access cannot be
+            switched off. Every change is in the audit log. In the portal, the apps button at the top
+            right opens any of your apps in a new tab, already signed in.
+          </p>
+          <h3>Roles and what they may do</h3>
+          <p>
+            What someone may do in an app comes from their roles there. Under{' '}
+            <strong>Administration → Roles &amp; permissions</strong> you see each app&apos;s roles and the
+            permissions in each.
+          </p>
+          <ul>
+            <li>
+              <strong>Built-in roles</strong> match the levels people already have: Telecaller,
+              Supervisor, Manager and Administrator in Telecalling; Employee, Team manager and HR admin
+              in the HR app; and HR office (view or admin) for the HR pages of this portal. You can
+              change what a built-in role may do; you cannot delete it.
+            </li>
+            <li>
+              <strong>Custom roles</strong>: choose New role, tick the permissions, and optionally include
+              another role&apos;s permissions. A role&apos;s &ldquo;base level&rdquo; is what the phone app shows
+              the person.
+            </li>
+            <li>
+              <strong>Giving someone roles</strong>: open them under Accounts &amp; access and choose
+              Change next to the app. Until you do, they have the roles their profile gives them;
+              &ldquo;Use default&rdquo; goes back to that.
+            </li>
+          </ul>
+          <p>A change to a role applies straight away to everyone who holds it, and is in the audit log.</p>
         </section>
 
         {/* ------------------------------------------------------------ setup */}
@@ -552,6 +844,10 @@ export default function KnowledgeBasePage() {
               On the 1st of each month, Earned Leave is credited for the month before (see{' '}
               <a href="#earned-leave">Earned Leave</a>).
             </li>
+            <li>
+              A request waiting longer than its workflow allows is escalated, and approvers with the
+              HR app are notified when something needs them (see <a href="#workflows">Who approves</a>).
+            </li>
             <li>Every administrative change and every approval is written to the audit log.</li>
           </ul>
         </section>
@@ -582,11 +878,14 @@ export default function KnowledgeBasePage() {
               is owed.
             </dd>
 
-            <dt>An employee forgot their HR app password.</dt>
+            <dt>An employee forgot their password.</dt>
             <dd>
-              Open them under HR → Employees and choose <strong>Reset password</strong>. Type a
-              new one or press Generate, then give it to them in person or by phone — it is not
-              emailed. They are signed out on every phone and sign in again with the new password.
+              They can reset it themselves: <strong>Forgot password?</strong> on the sign-in screen of
+              the HR app, the telecaller app or the portal emails them a 6-digit code (it expires in
+              10 minutes), then they choose a new password. Or open them under HR → Employees and
+              choose <strong>Reset password</strong>: type a new one or press Generate, then give it to
+              them in person or by phone — it is not emailed. Either way it is their password for
+              every JMK app they use, and they are signed out on every phone.
             </dd>
 
             <dt>What does deleting an employee do?</dt>

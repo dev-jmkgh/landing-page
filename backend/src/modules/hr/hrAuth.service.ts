@@ -2,22 +2,31 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { config } from '../../config/env';
-import { execute, queryOne, type RowDataPacket } from '../../db/pool';
+import { execute, queryOne, withTransaction, type ResultSetHeader, type RowDataPacket } from '../../db/pool';
+import { HttpError } from '../../utils/httpError';
 import { describeError, logger } from '../../utils/logger';
+import { GATE_MESSAGES, gateProfile, sessionClaims } from '../accounts/access.service';
+import type { PermissionSet } from '../accounts/rbac.service';
+import {
+  accountForProfile,
+  claimAccountForSignup,
+  recordAccountSignIn,
+  revokeAccountSessions,
+  setAccountPassword,
+  verifyAccountPassword,
+} from '../accounts/account.service';
 import type { DevicePlatform, HrRole } from './hr.schema';
 
 /**
  * Authentication for the HR app.
  *
- * A deliberate near-twin of the telecalling mobile auth service, and deliberately NOT a
- * shared abstraction over both. The two differ in exactly the places that matter —
- * table, token audience, role set — and the point of migration 017 is that neither can
- * reach the other's accounts. A shared implementation parameterised by table name would
- * put both products one wrong argument away from authenticating against the other's
- * user table, which is the single failure this design exists to make impossible.
+ * The email and password belong to the person's ACCOUNT (migration 040), shared with
+ * every JMK app they use; `hr_users` is their HR profile, and decides whether they may
+ * use THIS app (verified, approved, active). Sign-in checks the account's password,
+ * then the HR profile.
  *
- * What IS shared is the signing secret, and the `audience` claim is what keeps the
- * token families apart:
+ * What stays separate is the token, and the `audience` claim is what keeps the token
+ * families apart:
  *
  *   jmk-admin   — admin web cookie session
  *   jmk-mobile  — telecaller app
@@ -27,9 +36,6 @@ import type { DevicePlatform, HrRole } from './hr.schema';
  * unprivileged on an HR route — it fails verification outright. The reverse holds in
  * `verifyAccessToken` on the telecalling side.
  */
-
-/** A wrong email must cost the same as a wrong password. Same constant, same reason. */
-const DUMMY_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEe.9F7d1Y2vgPQ5DR/gPCk6iiCV8AqOb1S';
 
 const BCRYPT_COST = 12;
 
@@ -43,7 +49,6 @@ interface HrAuthRow extends RowDataPacket {
   id: number;
   name: string;
   email: string;
-  password_hash: string;
   role: HrRole;
   is_active: number;
   approval_status: 'pending' | 'approved' | 'rejected';
@@ -52,16 +57,22 @@ interface HrAuthRow extends RowDataPacket {
 }
 
 /**
- * Who is making an HR request.
- *
- * Bearer only — there is no cookie path. The admin web app manages HR accounts through
- * `/api/admin/hr`, which authenticates as an administrator, not as an HR employee.
+ * Who is making an HR request: the employee, from the HR app (a Bearer token) or — since
+ * phase 7 — from HR self-service on the website (the website's cookie, mapped onto the
+ * account's HR profile by `requireHrActor`).
  */
 export type HrActor = {
   id: number;
   name: string;
   email: string;
+  /** The base level (migration 043): what the app reads. Permissions decide. */
   role: HrRole;
+  /** The account's HR permissions, loaded by `requireHrActor` (see `can`). */
+  permissions?: PermissionSet;
+  /** The JMK account behind the profile, set by `requireHrActor`. */
+  accountId?: number | null;
+  /** 'bearer' for the HR app, 'cookie' for self-service on the website. */
+  via?: 'bearer' | 'cookie';
 };
 
 export type HrAccessPayload = {
@@ -69,6 +80,8 @@ export type HrAccessPayload = {
   role: HrRole;
   name: string;
   email: string;
+  acc?: number;
+  sv?: number;
 };
 
 export type HrSession = {
@@ -129,37 +142,34 @@ export type HrSignInResult =
  * nothing to a guesser: it is true only when the password is correct for that account.
  */
 export async function hrCredentialsMatch(emailInput: string, password: string): Promise<boolean> {
-  const row = await queryOne<HrAuthRow>(
-    `SELECT id, name, email, password_hash, role, is_active, approval_status,
-            rejection_reason, email_verified_at
+  const account = await verifyAccountPassword(emailInput, password);
+  if (!account) return false;
+  return (await hrProfileOf(account.id)) !== null;
+}
+
+async function hrProfileOf(accountId: number): Promise<HrAuthRow | null> {
+  return queryOne<HrAuthRow>(
+    `SELECT id, name, email, role, is_active, approval_status, rejection_reason, email_verified_at
        FROM hr_users
-      WHERE email = ?
+      WHERE account_id = ?
       LIMIT 1`,
-    [emailInput.trim().toLowerCase()],
+    [accountId],
   );
-  if (!row) return false;
-  return bcrypt.compare(password, row.password_hash).catch(() => false);
 }
 
 export async function authenticateHrUser(
   emailInput: string,
   password: string,
 ): Promise<HrSignInResult> {
-  const email = emailInput.trim().toLowerCase();
+  /*
+   * The account's password first, then its HR profile. No account, a wrong password and
+   * an account with no HR profile are the same refusal, so the endpoint still says
+   * nothing about which addresses exist.
+   */
+  const account = await verifyAccountPassword(emailInput, password);
+  const row = account ? await hrProfileOf(account.id) : null;
 
-  const row = await queryOne<HrAuthRow>(
-    `SELECT id, name, email, password_hash, role, is_active, approval_status,
-            rejection_reason, email_verified_at
-       FROM hr_users
-      WHERE email = ?
-      LIMIT 1`,
-    [email],
-  );
-
-  const hash = row?.password_hash ?? DUMMY_HASH;
-  const passwordMatches = await bcrypt.compare(password, hash).catch(() => false);
-
-  if (!row || !passwordMatches) return { ok: false, refusal: { reason: 'credentials' } };
+  if (!account || !row) return { ok: false, refusal: { reason: 'credentials' } };
 
   if (row.email_verified_at === null) {
     return { ok: false, refusal: { reason: 'emailUnverified' } };
@@ -176,6 +186,7 @@ export async function authenticateHrUser(
   await execute('UPDATE hr_users SET last_login_at = NOW() WHERE id = ?', [row.id]).catch(
     (error) => logger.warn('Could not record HR last_login_at', describeError(error)),
   );
+  await recordAccountSignIn(account.id);
 
   return {
     ok: true,
@@ -196,7 +207,11 @@ export type HrRegistrationInput = {
 
 export type HrRegistrationResult =
   | { ok: true; employeeCode: string; userId: number }
-  | { ok: false; reason: 'email_taken' };
+  /**
+   * `account_password_mismatch`: the email already has a JMK account (they use another
+   * JMK app) and the password typed is not its password. Joining needs the existing one.
+   */
+  | { ok: false; reason: 'email_taken' | 'account_password_mismatch' };
 
 /**
  * Registers an HR employee, pending approval.
@@ -215,22 +230,40 @@ export async function registerHrUser(
   input: HrRegistrationInput,
 ): Promise<HrRegistrationResult> {
   const email = input.email.trim().toLowerCase();
-  const passwordHash = await bcrypt.hash(input.password, BCRYPT_COST);
+
+  // An HR profile already on this email is "taken", whatever the password.
+  if (await hrEmailIsTaken(email)) return { ok: false, reason: 'email_taken' };
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const employeeCode = await nextHrEmployeeCode();
 
     try {
-      const inserted = await execute(
-        `INSERT INTO hr_users
-           (employee_code, name, email, phone, password_hash, role,
-            is_active, approval_status, registered_at)
-         VALUES (?, ?, ?, ?, ?, 'employee', 0, 'pending', NOW())`,
-        [employeeCode, input.name, email, input.phone, passwordHash],
-      );
+      const outcome = await withTransaction(async (connection) => {
+        const claim = await claimAccountForSignup(connection, {
+          email,
+          name: input.name,
+          password: input.password,
+        });
+        if (!claim.ok) return null;
 
-      logger.info('HR employee self-registered, awaiting approval', { employeeCode, email });
-      return { ok: true, employeeCode, userId: inserted.insertId };
+        const [inserted] = await connection.execute<ResultSetHeader>(
+          `INSERT INTO hr_users
+             (account_id, employee_code, name, email, phone, password_hash, role,
+              is_active, approval_status, registered_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'employee', 0, 'pending', NOW())`,
+          [claim.accountId, employeeCode, input.name, email, input.phone, claim.passwordHash],
+        );
+        return { userId: inserted.insertId, joined: !claim.created };
+      });
+
+      if (!outcome) return { ok: false, reason: 'account_password_mismatch' };
+
+      logger.info('HR employee self-registered, awaiting approval', {
+        employeeCode,
+        email,
+        joinedExistingAccount: outcome.joined,
+      });
+      return { ok: true, employeeCode, userId: outcome.userId };
     } catch (error) {
       if (!isDuplicateKey(error)) throw error;
 
@@ -286,8 +319,14 @@ export async function nextHrEmployeeCode(): Promise<string> {
 /* Tokens                                                                      */
 /* -------------------------------------------------------------------------- */
 
-function signHrAccessToken(actor: HrActor): { token: string; expiresIn: number } {
+/**
+ * `acc` and `sv` — the account and its session version at minting (migration 042) — let
+ * every request check the account is switched on, still allowed the HR app, and not
+ * signed out everywhere since. `sub` stays the HR profile id.
+ */
+async function signHrAccessToken(actor: HrActor): Promise<{ token: string; expiresIn: number }> {
   const expiresIn = config.mobileAuth.accessTtlMinutes * 60;
+  const claims = await sessionClaims('hr_users', actor.id);
 
   const token = jwt.sign(
     {
@@ -295,6 +334,7 @@ function signHrAccessToken(actor: HrActor): { token: string; expiresIn: number }
       role: actor.role,
       name: actor.name,
       email: actor.email,
+      ...(claims ?? {}),
     } satisfies HrAccessPayload,
     config.admin.jwtSecret,
     { expiresIn, issuer: ISSUER, audience: ACCESS_AUDIENCE },
@@ -304,14 +344,14 @@ function signHrAccessToken(actor: HrActor): { token: string; expiresIn: number }
 }
 
 /**
- * Verifies an HR access token.
+ * Verifies an HR access token, returning its account claims alongside the actor.
  *
  * The audience pin is the cross-app boundary. All three token families are signed with
  * the same secret, so without it a telecaller's Bearer token — or an admin cookie value
  * replayed in the header — would verify here and be accepted as an HR employee whose
  * `sub` happens to collide with an `hr_users` id.
  */
-export function verifyHrAccessToken(token: string): HrActor | null {
+export function verifyHrAccessTokenClaims(token: string): { actor: HrActor; acc?: number; sv?: number } | null {
   try {
     const payload = jwt.verify(token, config.admin.jwtSecret, {
       issuer: ISSUER,
@@ -324,15 +364,28 @@ export function verifyHrAccessToken(token: string): HrActor | null {
     if (!Number.isInteger(id) || id <= 0) return null;
     if (typeof payload.role !== 'string' || typeof payload.email !== 'string') return null;
 
-    return {
+    const actor: HrActor = {
       id,
       name: typeof payload.name === 'string' ? payload.name : payload.email,
       email: payload.email,
       role: payload.role as HrRole,
     };
+    return Number.isInteger(payload.acc) && Number.isInteger(payload.sv)
+      ? { actor, acc: Number(payload.acc), sv: Number(payload.sv) }
+      : { actor };
   } catch {
     return null;
   }
+}
+
+export function verifyHrAccessToken(token: string): HrActor | null {
+  return verifyHrAccessTokenClaims(token)?.actor ?? null;
+}
+
+/** The account check an HR app session must pass to be minted or refreshed. */
+async function hrGate(profileId: number): Promise<{ code: string; message: string } | null> {
+  const gate = await gateProfile('hr_users', profileId, 'hrm');
+  return gate.ok ? null : GATE_MESSAGES[gate.reason];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -366,6 +419,11 @@ export async function createHrSession(
     throw new Error('Account is not eligible for a session.');
   }
 
+  // The account as a whole (migration 042): switched on, and allowed the HR app. A 403 the
+  // app shows as it is, since the password was right.
+  const refusal = await hrGate(actor.id);
+  if (refusal) throw new HttpError(403, refusal.message, { code: refusal.code });
+
   const refreshToken = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + config.mobileAuth.refreshTtlDays * 86_400_000);
 
@@ -383,7 +441,7 @@ export async function createHrSession(
     ],
   );
 
-  const { token, expiresIn } = signHrAccessToken(actor);
+  const { token, expiresIn } = await signHrAccessToken(actor);
 
   return {
     accessToken: token,
@@ -434,6 +492,12 @@ export async function rotateHrSession(
     return null;
   }
 
+  // Switched off, or the HR app taken away, since this device signed in.
+  if (await hrGate(row.user_id)) {
+    logger.warn('HR refresh rejected: account or app access switched off', { userId: row.user_id });
+    return null;
+  }
+
   const actor: HrActor = {
     id: row.user_id,
     name: row.name,
@@ -455,7 +519,7 @@ export async function rotateHrSession(
   // token against a row that no longer holds the hash just written.
   if (result.affectedRows === 0) return null;
 
-  const { token, expiresIn } = signHrAccessToken(actor);
+  const { token, expiresIn } = await signHrAccessToken(actor);
 
   return {
     actor,
@@ -490,34 +554,32 @@ export async function revokeAllHrSessions(userId: number): Promise<number> {
 }
 
 /**
- * Changes an HR employee's own password.
+ * Changes an HR employee's own password — their account's, so it changes in every JMK
+ * app they use.
  *
- * Verifies the current password, then revokes every device — including the one making
- * the request, which is why the route issues a fresh session afterwards. Returns false
- * for a wrong current password so the route can answer without distinguishing it from
- * any other refusal.
+ * Verifies the current password, then revokes every device in every app — including
+ * the one making the request, which is why the route issues a fresh session afterwards.
+ * Returns false for a wrong current password so the route can answer without
+ * distinguishing it from any other refusal.
  */
 export async function changeOwnHrPassword(
   userId: number,
   currentPassword: string,
   newPassword: string,
 ): Promise<boolean> {
-  const row = await queryOne<RowDataPacket & { password_hash: string }>(
-    'SELECT password_hash FROM hr_users WHERE id = ? LIMIT 1',
-    [userId],
-  );
-  if (!row) return false;
+  const account = await accountForProfile('hr_users', userId);
+  if (!account) return false;
 
-  const matches = await bcrypt.compare(currentPassword, row.password_hash).catch(() => false);
+  const matches = await bcrypt.compare(currentPassword, account.password_hash).catch(() => false);
   if (!matches) return false;
 
-  await execute('UPDATE hr_users SET password_hash = ? WHERE id = ?', [
-    await bcrypt.hash(newPassword, BCRYPT_COST),
-    userId,
-  ]);
+  const newHash = await bcrypt.hash(newPassword, BCRYPT_COST);
+  await withTransaction(async (connection) => {
+    await setAccountPassword(connection, account.id, newHash);
+    await revokeAccountSessions(connection, account.id);
+  });
 
-  await revokeAllHrSessions(userId);
-  logger.info('HR password changed', { userId });
+  logger.info('HR password changed', { userId, accountId: account.id });
   return true;
 }
 

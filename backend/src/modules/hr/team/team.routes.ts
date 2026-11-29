@@ -1,19 +1,17 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { queryOne, type RowDataPacket } from '../../../db/pool';
-import { requireHrActor, requireHrRole } from '../../../middleware/hrActor';
+import { requireHrActor } from '../../../middleware/hrActor';
+import { requirePermission } from '../../accounts/rbac.service';
 import { asyncHandler } from '../../../middleware/errorHandler';
 import { mobileSyncLimiter } from '../../../middleware/rateLimit';
 import { validateBody, validateQuery } from '../../../middleware/validate';
-import { badRequest, forbidden, notFound } from '../../../utils/httpError';
+import { forbidden, notFound } from '../../../utils/httpError';
 import { clientIp } from '../../../utils/request';
 import { REGULARISATION_STATUSES } from '../attendance/attendance.schema';
-import {
-  approve as approveRegularisation,
-  findById as findRegularisation,
-  reject as rejectRegularisation,
-  type Reviewer,
-} from '../attendance/regularisation.service';
+import { findById as findRegularisation } from '../attendance/regularisation.service';
+import { actorCanAct, decide } from '../workflow/workflow.engine';
+import { engineActorFromHr } from '../workflow/workflow.actor';
 import { pageQuerySchema } from '../hr.schema';
 import { recordHrAppAudit } from '../hrAudit';
 import { listRequests } from '../leave/leave.repository';
@@ -23,7 +21,7 @@ import {
   teamMembersQuerySchema,
   type DecisionInput,
 } from '../leave/leave.schema';
-import { decideLeave, findLeaveRequestRow } from '../leave/leave.service';
+import { findLeaveRequest, findLeaveRequestRow } from '../leave/leave.service';
 import { assertCanDecide, listTeamMembers, listTeamRegularisations, teamApprovalCounts } from './team.service';
 import { teamScopeFor } from './teamScope';
 
@@ -44,7 +42,7 @@ import { teamScopeFor } from './teamScope';
  */
 export const hrTeamRouter = Router();
 
-hrTeamRouter.use(requireHrActor, requireHrRole('hr_manager'));
+hrTeamRouter.use(requireHrActor, requirePermission('hrm.team.manage'));
 
 const idParam = z.coerce.number().int().positive();
 
@@ -52,10 +50,6 @@ function parseId(value: string | undefined): number {
   const result = idParam.safeParse(value);
   if (!result.success) throw notFound('Request not found.');
   return result.data;
-}
-
-function reviewerFor(request: Request): Reviewer {
-  return { type: 'manager', id: request.hrActor!.id, name: request.hrActor!.name };
 }
 
 /** The manager with their employee code, so the audit label names them unambiguously. */
@@ -122,16 +116,24 @@ for (const decision of ['approve', 'reject'] as const) {
 
       const row = await findLeaveRequestRow(id);
       if (!row) throw notFound('Request not found.');
-      await assertCanDecide(teamScopeFor(request.hrActor!), row.user_id);
-      // Leave is decided by HR on the admin portal, which sees the balance and can change
-      // the dates or the paid days. Work from home and field work are the manager's.
-      if (row.type_kind === 'leave') throw forbidden('Leave requests are decided by HR.');
 
-      const decided = await decideLeave(id, decision, reviewerFor(request), note);
+      // A task on the request's workflow (phase 6) is permission enough, whatever the team.
+      // Without one, the team rules answer as they always did.
+      const actor = await engineActorFromHr(request);
+      if (!(await actorCanAct('leave_request', id, actor))) {
+        await assertCanDecide(teamScopeFor(request.hrActor!), row.user_id);
+        // Leave is decided by HR on the admin portal, which sees the balance and can change
+        // the dates or the paid days. Work from home and field work are the manager's.
+        if (row.type_kind === 'leave') throw forbidden('Leave requests are decided by HR.');
+      }
+
+      const step = await decide('leave_request', id, actor, decision, note);
+      const decided = (await findLeaveRequest(id))!;
 
       await recordHrAppAudit({
         actor: await auditActor(request),
-        action: decision === 'approve' ? 'hr_leave_approved' : 'hr_leave_rejected',
+        action:
+          step.outcome !== 'final' ? 'hr_workflow_stage_approved' : decision === 'approve' ? 'hr_leave_approved' : 'hr_leave_rejected',
         entityType: 'hr_leave_request',
         entityId: id,
         summary: `${decision === 'approve' ? 'Approved' : 'Rejected'} ${decided.leaveType.name} for ${
@@ -175,19 +177,23 @@ for (const decision of ['approve', 'reject'] as const) {
 
       const existing = await findRegularisation(id);
       if (!existing) throw notFound('Request not found.');
-      await assertCanDecide(teamScopeFor(request.hrActor!), existing.userId);
+      const actor = await engineActorFromHr(request);
+      if (!(await actorCanAct('regularisation', id, actor))) {
+        await assertCanDecide(teamScopeFor(request.hrActor!), existing.userId);
+      }
 
-      // The same approve/reject the admin queue uses: it writes the corrected session,
-      // recomputes the day and notifies the employee.
-      const result =
-        decision === 'approve'
-          ? await approveRegularisation(id, reviewerFor(request), note)
-          : await rejectRegularisation(id, reviewerFor(request), note);
-      if (!result.ok) throw badRequest('That request has already been decided.');
+      // Through its workflow, which calls the same approve/reject the admin queue uses: it
+      // writes the corrected session, recomputes the day and notifies the employee.
+      const step = await decide('regularisation', id, actor, decision, note);
 
       await recordHrAppAudit({
         actor: await auditActor(request),
-        action: decision === 'approve' ? 'hr_regularisation_approved' : 'hr_regularisation_rejected',
+        action:
+          step.outcome !== 'final'
+            ? 'hr_workflow_stage_approved'
+            : decision === 'approve'
+              ? 'hr_regularisation_approved'
+              : 'hr_regularisation_rejected',
         entityType: 'hr_regularisation',
         entityId: id,
         summary: `${decision === 'approve' ? 'Approved' : 'Rejected'} attendance correction for ${

@@ -10,8 +10,17 @@ import {
   validationFailed,
 } from '../../../utils/httpError';
 import { logger } from '../../../utils/logger';
+import {
+  accountForProfile,
+  changeAccountEmail,
+  claimAccountForAdmin,
+  emailHeldElsewhere,
+  revokeAccountSessions,
+  setAccountPassword,
+} from '../../accounts/account.service';
+import { syncLegacyRole } from '../../accounts/rbac.service';
 import type { Actor } from '../actor';
-import { revokeAllMobileSessions, revokeAllMobileSessionsTx } from '../auth/mobileAuth.service';
+import { revokeAllMobileSessionsTx } from '../auth/mobileAuth.service';
 import { recordAudit } from '../activity/activity.repository';
 import {
   countPendingFollowUpsLockedTx,
@@ -44,8 +53,6 @@ import {
   setCompanySimReport,
   updateEmployee,
   updateEmployeeTx,
-  updatePasswordHash,
-  updatePasswordHashTx,
   type CompanySimReport,
   type EmployeeRecord,
   type EmployeeUpdateFields,
@@ -74,12 +81,16 @@ const BCRYPT_COST = 12;
  * Uniqueness is checked before the insert so the caller gets a field-level error on the
  * right input rather than a raw duplicate-key failure — but the unique indexes are still
  * the authority, and a race between two admins is caught below.
+ *
+ * The profile joins the person's JMK account. When they already have one (they use the
+ * HR app), the password chosen here becomes theirs in every app and their other sessions
+ * end; `existingAccount` lets the screen say so.
  */
 export async function createEmployee(
   input: CreateEmployeeInput,
   actor: Actor,
   ipAddress: string | null,
-): Promise<EmployeeRecord> {
+): Promise<{ employee: EmployeeRecord; existingAccount: boolean }> {
   if (await emailExists(input.email)) {
     throw validationFailed({ email: 'An employee with that email address already exists.' });
   }
@@ -91,7 +102,7 @@ export async function createEmployee(
   const companyPhone = input.companyPhone ?? null;
   if (companyPhone) await assertCompanyPhoneFree(companyPhone, undefined, 'assign');
 
-  const data: InsertEmployeeData = {
+  const data: Omit<InsertEmployeeData, 'accountId'> = {
     employeeCode: input.employeeCode ?? (await nextEmployeeCode()),
     name: input.name,
     email: input.email,
@@ -103,9 +114,22 @@ export async function createEmployee(
   };
 
   let id: number | null = null;
+  let existingAccount = false;
   for (let attempt = 0; id === null; attempt += 1) {
     try {
-      id = await insertEmployee(data);
+      const inserted = await withTransaction(async (connection) => {
+        const claim = await claimAccountForAdmin(connection, {
+          email: data.email,
+          name: data.name,
+          passwordHash: data.passwordHash,
+        });
+        return {
+          id: await insertEmployee(connection, { ...data, accountId: claim.accountId }),
+          existing: claim.existing,
+        };
+      });
+      id = inserted.id;
+      existingAccount = inserted.existing;
     } catch (error) {
       // The company number was claimed by someone else between the check and the insert.
       if (isCompanyPhoneClash(error)) throw await companyPhoneTakenError(companyPhone, undefined, 'assign');
@@ -131,7 +155,7 @@ export async function createEmployee(
     entityType: 'employee',
     entityId: id,
     summary: `Added employee ${created.name} (${created.employeeCode}) as ${created.role}`,
-    meta: { role: created.role, email: created.email, companyPhone: created.companyPhone },
+    meta: { role: created.role, email: created.email, companyPhone: created.companyPhone, existingAccount },
     ipAddress,
   });
 
@@ -139,10 +163,11 @@ export async function createEmployee(
     id,
     employeeCode: created.employeeCode,
     role: created.role,
+    existingAccount,
     by: actor.email,
   });
 
-  return created;
+  return { employee: created, existingAccount };
 }
 
 function isDuplicateKey(error: unknown): boolean {
@@ -254,9 +279,18 @@ export async function editEmployee(
     throw badRequest('Approve the registration before activating this account.');
   }
 
-  if (input.email !== undefined && input.email !== existing.email) {
-    if (await emailExists(input.email, id)) {
+  /*
+   * The email is the person's ACCOUNT's (migration 040): it moves for every JMK app they
+   * use, in the same transaction as this edit, and cannot be one another account holds.
+   */
+  const newEmail = input.email !== undefined && input.email !== existing.email ? input.email : null;
+  const account = newEmail ? await accountForProfile('telecaller_users', id) : null;
+  if (newEmail) {
+    if (await emailExists(newEmail, id)) {
       throw validationFailed({ email: 'An employee with that email address already exists.' });
+    }
+    if (!account || (await emailHeldElsewhere(null, newEmail, account.id))) {
+      throw validationFailed({ email: 'That email address belongs to another JMK account.' });
     }
   }
 
@@ -289,9 +323,15 @@ export async function editEmployee(
         await refuseWhilePendingTx(connection, id, locked.name);
 
         await updateEmployeeTx(connection, id, fields);
+        if (newEmail && account) await changeAccountEmail(connection, account.id, newEmail);
         return revokeAllMobileSessionsTx(connection, id);
       });
       logger.info('Revoked mobile sessions for deactivated employee', { id, revoked: sessionsRevoked });
+    } else if (newEmail && account) {
+      await withTransaction(async (connection) => {
+        await updateEmployeeTx(connection, id, fields);
+        await changeAccountEmail(connection, account.id, newEmail);
+      });
     } else {
       const changed = await updateEmployee(id, fields);
       if (!changed) throw badRequest('Nothing to update.');
@@ -305,6 +345,13 @@ export async function editEmployee(
       );
     }
     throw error;
+  }
+
+  // A new role here, where an administrator has chosen this account's Telecalling roles
+  // (migration 043), swaps the built-in level among them; custom roles stay.
+  if (input.role !== undefined && input.role !== existing.role) {
+    const linked = account ?? (await accountForProfile('telecaller_users', id));
+    await syncLegacyRole(null, linked?.id ?? null, 'telecalling', input.role);
   }
 
   const updated = await findEmployee(id);
@@ -807,6 +854,9 @@ export async function reportCompanySim(
  * Revokes every device, always. The reason to reset a password is that the old one is
  * compromised or the handset is gone, and leaving live sessions running would defeat
  * the purpose entirely.
+ *
+ * The password is the person's ACCOUNT's (migration 040), so it changes — and sessions
+ * end — in every JMK app they use, the HR app included.
  */
 export async function resetEmployeePassword(
   id: number,
@@ -816,10 +866,14 @@ export async function resetEmployeePassword(
 ): Promise<void> {
   const existing = await findEmployee(id);
   if (!existing) throw notFound('Employee not found.');
+  const account = await accountForProfile('telecaller_users', id);
+  if (!account) throw notFound('Employee not found.');
 
   const hash = await bcrypt.hash(password, BCRYPT_COST);
-  await updatePasswordHash(id, hash);
-  const revoked = await revokeAllMobileSessions(id);
+  const revoked = await withTransaction(async (connection) => {
+    await setAccountPassword(connection, account.id, hash);
+    return revokeAccountSessions(connection, account.id);
+  });
 
   await recordAudit({
     actor,
@@ -881,6 +935,14 @@ export async function changeOwnPassword(
   newPassword: string,
   ipAddress: string | null,
 ): Promise<void> {
+  /*
+   * Linked first: the profile's hash is its account's from then on, which is what the
+   * checks below read. The new password is the account's — every JMK app's — and every
+   * app's sessions end; the route re-issues this device's.
+   */
+  const linked = await accountForProfile('telecaller_users', actor.id);
+  if (!linked) throw notFound('Employee not found.');
+
   const account = await readPasswordAccount(actor.id);
   if (!account) throw notFound('Employee not found.');
 
@@ -912,8 +974,8 @@ export async function changeOwnPassword(
       throw validationFailed({ currentPassword: 'That is not your current password.' });
     }
 
-    await updatePasswordHashTx(connection, actor.id, newHash);
-    await revokeAllMobileSessionsTx(connection, actor.id);
+    await setAccountPassword(connection, linked.id, newHash);
+    await revokeAccountSessions(connection, linked.id);
   });
 
   await recordAudit({

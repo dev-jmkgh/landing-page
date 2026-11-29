@@ -3,7 +3,6 @@ import { z } from 'zod';
 import {
   requireActor,
   requireCsrfForCookieSession,
-  requireRole,
 } from '../../middleware/actor';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { leadImportLimiter } from '../../middleware/rateLimit';
@@ -162,6 +161,7 @@ import {
 } from './settings/settings.repository';
 import { checkSettingValue } from './settings/settings.schema';
 import { dateRangeSchema, paginationSchema } from './shared.schema';
+import { requirePermission } from '../accounts/rbac.service';
 
 /**
  * Admin telecalling routes, mounted at `/api/admin/telecalling`.
@@ -175,7 +175,7 @@ import { dateRangeSchema, paginationSchema } from './shared.schema';
  * This router is reachable by both clients: an admin in a browser, and a supervisor or
  * manager using the mobile app while they are on the floor.
  *
- * Role requirements are stated per route with `requireRole`. They are on the route and
+ * Permissions are stated per route with `requirePermission` (migration 043). They are on the route and
  * never inferred from what the UI rendered: a hidden button is not an access control,
  * and both clients reach the same API.
  */
@@ -197,8 +197,8 @@ function parseId(value: string | undefined): number {
  * Bearer caller, where it would protect nothing — see the middleware for why that is
  * not a bypass.
  */
-const write = (minimum: 'supervisor' | 'manager' | 'admin') => [
-  requireRole(minimum),
+const write = (permission: string) => [
+  requirePermission(permission),
   requireCsrfForCookieSession,
 ];
 
@@ -208,7 +208,7 @@ const write = (minimum: 'supervisor' | 'manager' | 'admin') => [
 
 telecallingAdminRouter.get(
   '/dashboard',
-  requireRole('supervisor'),
+  requirePermission('telecalling.dashboard.view'),
   validateQuery(dateRangeSchema),
   asyncHandler(async (_request, response) => {
     const range = response.locals.query as z.infer<typeof dateRangeSchema>;
@@ -255,7 +255,7 @@ telecallingAdminRouter.get(
  */
 telecallingAdminRouter.get(
   '/dashboard/analytics',
-  requireRole('supervisor'),
+  requirePermission('telecalling.dashboard.view'),
   validateQuery(analyticsQuerySchema),
   asyncHandler(async (_request, response) => {
     const analytics = await dashboardAnalytics(response.locals.query as AnalyticsQuery);
@@ -269,7 +269,7 @@ telecallingAdminRouter.get(
 
 telecallingAdminRouter.get(
   '/employees',
-  requireRole('supervisor'),
+  requirePermission('telecalling.employees.view'),
   validateQuery(employeeListQuerySchema),
   asyncHandler(async (_request, response) => {
     const result = await listEmployees(response.locals.query as EmployeeListQuery);
@@ -280,7 +280,7 @@ telecallingAdminRouter.get(
 /** Unpaginated active staff, for assignment pickers. */
 telecallingAdminRouter.get(
   '/employees/assignable',
-  requireRole('supervisor'),
+  requirePermission('telecalling.employees.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, items: await listAssignableEmployees() });
   }),
@@ -288,7 +288,7 @@ telecallingAdminRouter.get(
 
 telecallingAdminRouter.get(
   '/employees/:id',
-  requireRole('supervisor'),
+  requirePermission('telecalling.employees.view'),
   validateQuery(dateRangeSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -310,21 +310,22 @@ telecallingAdminRouter.get(
 
 telecallingAdminRouter.post(
   '/employees',
-  ...write('admin'),
+  ...write('telecalling.employees.create'),
   validateBody(createEmployeeSchema),
   asyncHandler(async (request, response) => {
-    const employee = await createEmployee(
+    const { employee, existingAccount } = await createEmployee(
       request.body as z.infer<typeof createEmployeeSchema>,
       request.actor!,
       clientIp(request),
     );
-    response.status(201).json({ success: true, employee });
+    // existingAccount: they already used another JMK app; the password set here now opens all of them.
+    response.status(201).json({ success: true, employee, existingAccount });
   }),
 );
 
 telecallingAdminRouter.patch(
   '/employees/:id',
-  ...write('admin'),
+  ...write('telecalling.employees.edit'),
   validateBody(updateEmployeeSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -340,7 +341,7 @@ telecallingAdminRouter.patch(
 
 telecallingAdminRouter.post(
   '/employees/:id/password',
-  ...write('admin'),
+  ...write('telecalling.employees.reset_password'),
   validateBody(resetPasswordSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -365,7 +366,7 @@ telecallingAdminRouter.post(
  */
 telecallingAdminRouter.post(
   '/employees/:id/handover-follow-ups',
-  ...write('manager'),
+  ...write('telecalling.employees.handover'),
   validateBody(handoverFollowUpsSchema),
   asyncHandler(async (request, response) => {
     const fromId = parseId(request.params.id);
@@ -387,7 +388,7 @@ telecallingAdminRouter.post(
  */
 telecallingAdminRouter.get(
   '/employees/:id/deactivation-check',
-  requireRole('manager'),
+  requirePermission('telecalling.employees.handover'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
     const check = await getDeactivationCheck(id, request.actor!);
@@ -403,7 +404,7 @@ telecallingAdminRouter.get(
  */
 telecallingAdminRouter.post(
   '/employees/:id/deactivate',
-  ...write('admin'),
+  ...write('telecalling.employees.deactivate'),
   validateBody(deactivateEmployeeSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -429,7 +430,7 @@ telecallingAdminRouter.post(
  */
 telecallingAdminRouter.get(
   '/registrations',
-  requireRole('supervisor'),
+  requirePermission('telecalling.registrations.view'),
   asyncHandler(async (_request, response) => {
     const items = await listPendingRegistrations();
     response.json({ success: true, items, total: items.length });
@@ -444,7 +445,7 @@ telecallingAdminRouter.get(
  */
 telecallingAdminRouter.get(
   '/registrations/count',
-  requireRole('supervisor'),
+  requirePermission('telecalling.registrations.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, pending: await countPendingRegistrations() });
   }),
@@ -464,7 +465,7 @@ telecallingAdminRouter.get(
  */
 telecallingAdminRouter.post(
   '/registrations/:id/approve',
-  ...write('admin'),
+  ...write('telecalling.registrations.approve'),
   validateBody(approveRegistrationSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -488,7 +489,7 @@ telecallingAdminRouter.post(
  */
 telecallingAdminRouter.post(
   '/registrations/:id/reject',
-  ...write('admin'),
+  ...write('telecalling.registrations.approve'),
   validateBody(rejectRegistrationSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -532,7 +533,7 @@ telecallingAdminRouter.post(
  */
 telecallingAdminRouter.post(
   '/registrations/:id/reopen',
-  ...write('admin'),
+  ...write('telecalling.registrations.approve'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
     const employee = await reopenRejectedRegistration(id, request.actor!, clientIp(request));
@@ -550,7 +551,7 @@ telecallingAdminRouter.post(
  */
 telecallingAdminRouter.get(
   '/leads',
-  requireRole('supervisor'),
+  requirePermission('telecalling.leads.view_all'),
   validateQuery(leadListQuerySchema),
   asyncHandler(async (request, response) => {
     const result = await listLeadsWithLatestNotes(
@@ -568,7 +569,7 @@ telecallingAdminRouter.get(
  */
 telecallingAdminRouter.get(
   '/leads/:id',
-  requireRole('supervisor'),
+  requirePermission('telecalling.leads.view_all'),
   asyncHandler(async (request, response) => {
     const view = await getLeadView(parseId(request.params.id), request.actor!);
     response.json({ success: true, ...view });
@@ -584,7 +585,7 @@ telecallingAdminRouter.get(
 /** Calls, newest first, each with its notes, follow-ups and the status it set. */
 telecallingAdminRouter.get(
   '/leads/:id/calls',
-  requireRole('supervisor'),
+  requirePermission('telecalling.leads.view_all'),
   validateQuery(leadHistoryQuerySchema),
   asyncHandler(async (request, response) => {
     const { page, pageSize } = response.locals.query as LeadHistoryQuery;
@@ -601,7 +602,7 @@ telecallingAdminRouter.get(
 /** Notes, newest first, every kind — system notes included. */
 telecallingAdminRouter.get(
   '/leads/:id/notes',
-  requireRole('supervisor'),
+  requirePermission('telecalling.leads.view_all'),
   validateQuery(leadHistoryQuerySchema),
   asyncHandler(async (request, response) => {
     const { page, pageSize } = response.locals.query as LeadHistoryQuery;
@@ -618,7 +619,7 @@ telecallingAdminRouter.get(
 /** Completed and cancelled follow-ups, newest first. The open ones come whole with the lead. */
 telecallingAdminRouter.get(
   '/leads/:id/follow-ups',
-  requireRole('supervisor'),
+  requirePermission('telecalling.leads.view_all'),
   validateQuery(leadHistoryQuerySchema),
   asyncHandler(async (request, response) => {
     const { page, pageSize } = response.locals.query as LeadHistoryQuery;
@@ -635,7 +636,7 @@ telecallingAdminRouter.get(
 /** The timeline, newest first. */
 telecallingAdminRouter.get(
   '/leads/:id/activity',
-  requireRole('supervisor'),
+  requirePermission('telecalling.leads.view_all'),
   validateQuery(leadHistoryQuerySchema),
   asyncHandler(async (request, response) => {
     const { page, pageSize } = response.locals.query as LeadHistoryQuery;
@@ -651,7 +652,7 @@ telecallingAdminRouter.get(
 
 telecallingAdminRouter.post(
   '/leads',
-  ...write('supervisor'),
+  ...write('telecalling.leads.create'),
   validateBody(createLeadSchema),
   asyncHandler(async (request, response) => {
     const result = await createLead(
@@ -665,7 +666,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.patch(
   '/leads/:id',
-  ...write('supervisor'),
+  ...write('telecalling.leads.edit'),
   validateBody(updateLeadSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -680,7 +681,7 @@ telecallingAdminRouter.patch(
 
 telecallingAdminRouter.post(
   '/leads/:id/status',
-  ...write('supervisor'),
+  ...write('telecalling.leads.edit'),
   validateBody(leadStatusSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -696,7 +697,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.post(
   '/leads/:id/notes',
-  ...write('supervisor'),
+  ...write('telecalling.leads.edit'),
   validateBody(leadNoteSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -711,7 +712,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.post(
   '/leads/:id/assign',
-  ...write('supervisor'),
+  ...write('telecalling.leads.assign'),
   validateBody(assignLeadSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -723,7 +724,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.post(
   '/leads/bulk-assign',
-  ...write('manager'),
+  ...write('telecalling.leads.bulk_assign'),
   validateBody(bulkAssignSchema),
   asyncHandler(async (request, response) => {
     const result = await bulkAssignLeads(
@@ -739,7 +740,7 @@ const archiveSchema = z.object({ archived: z.boolean() });
 
 telecallingAdminRouter.post(
   '/leads/:id/archive',
-  ...write('manager'),
+  ...write('telecalling.leads.archive'),
   validateBody(archiveSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -758,7 +759,7 @@ telecallingAdminRouter.post(
  */
 telecallingAdminRouter.delete(
   '/leads/:id',
-  ...write('admin'),
+  ...write('telecalling.leads.delete'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
 
@@ -798,7 +799,7 @@ telecallingAdminRouter.delete(
  */
 telecallingAdminRouter.get(
   '/leads/:id/attachment',
-  requireRole('supervisor'),
+  requirePermission('telecalling.leads.view_all'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
 
@@ -837,7 +838,7 @@ telecallingAdminRouter.get(
  */
 telecallingAdminRouter.get(
   '/calls',
-  requireRole('supervisor'),
+  requirePermission('telecalling.calls.view_all'),
   validateQuery(callListQuerySchema),
   asyncHandler(async (request, response) => {
     const result = await listCallsWithNotes(
@@ -868,7 +869,7 @@ const recordingQuerySchema = paginationSchema.extend({
  */
 telecallingAdminRouter.get(
   '/recordings',
-  requireRole('manager'),
+  requirePermission('telecalling.recordings.play'),
   validateQuery(recordingQuerySchema),
   asyncHandler(async (_request, response) => {
     const result = await listRecordings(
@@ -887,7 +888,7 @@ telecallingAdminRouter.get(
  */
 telecallingAdminRouter.get(
   '/recordings/:id/audio',
-  requireRole('manager'),
+  requirePermission('telecalling.recordings.play'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
 
@@ -927,7 +928,7 @@ telecallingAdminRouter.get(
 
 telecallingAdminRouter.get(
   '/follow-ups',
-  requireRole('supervisor'),
+  requirePermission('telecalling.followups.view_all'),
   validateQuery(followUpListQuerySchema),
   asyncHandler(async (request, response) => {
     const result = await listFollowUps(
@@ -940,7 +941,7 @@ telecallingAdminRouter.get(
 
 telecallingAdminRouter.post(
   '/follow-ups',
-  ...write('supervisor'),
+  ...write('telecalling.followups.manage'),
   validateBody(createFollowUpSchema),
   asyncHandler(async (request, response) => {
     const result = await createFollowUp(
@@ -953,7 +954,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.patch(
   '/follow-ups/:id',
-  ...write('supervisor'),
+  ...write('telecalling.followups.manage'),
   validateBody(editFollowUpSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -970,7 +971,7 @@ telecallingAdminRouter.patch(
 
 telecallingAdminRouter.post(
   '/follow-ups/:id/reschedule',
-  ...write('supervisor'),
+  ...write('telecalling.followups.manage'),
   validateBody(rescheduleFollowUpSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -982,7 +983,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.post(
   '/follow-ups/:id/complete',
-  ...write('supervisor'),
+  ...write('telecalling.followups.manage'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
     const followUp = await completeFollowUp(id, null, request.actor!);
@@ -992,7 +993,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.post(
   '/follow-ups/:id/cancel',
-  ...write('supervisor'),
+  ...write('telecalling.followups.manage'),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
     const followUp = await cancelFollowUp(id, request.actor!);
@@ -1012,7 +1013,7 @@ telecallingAdminRouter.post(
  */
 telecallingAdminRouter.post(
   '/follow-ups/:id/move',
-  ...write('supervisor'),
+  ...write('telecalling.followups.manage'),
   validateBody(moveFollowUpSchema),
   asyncHandler(async (request, response) => {
     const id = parseId(request.params.id);
@@ -1037,7 +1038,7 @@ const trendQuerySchema = dateRangeSchema.extend({
 
 telecallingAdminRouter.get(
   '/reports/calls',
-  requireRole('supervisor'),
+  requirePermission('telecalling.reports.view'),
   validateQuery(trendQuerySchema),
   asyncHandler(async (_request, response) => {
     const { granularity, userId, ...range } = response.locals.query as z.infer<
@@ -1050,7 +1051,7 @@ telecallingAdminRouter.get(
 
 telecallingAdminRouter.get(
   '/reports/performance',
-  requireRole('supervisor'),
+  requirePermission('telecalling.reports.view'),
   validateQuery(dateRangeSchema),
   asyncHandler(async (_request, response) => {
     const range = response.locals.query as z.infer<typeof dateRangeSchema>;
@@ -1064,7 +1065,7 @@ const breakdownQuerySchema = dateRangeSchema.extend({
 
 telecallingAdminRouter.get(
   '/reports/leads',
-  requireRole('supervisor'),
+  requirePermission('telecalling.reports.view'),
   validateQuery(breakdownQuerySchema),
   asyncHandler(async (_request, response) => {
     const { dimension, ...range } = response.locals.query as z.infer<typeof breakdownQuerySchema>;
@@ -1078,7 +1079,7 @@ const followUpReportQuerySchema = dateRangeSchema.extend({
 
 telecallingAdminRouter.get(
   '/reports/follow-ups',
-  requireRole('supervisor'),
+  requirePermission('telecalling.reports.view'),
   validateQuery(followUpReportQuerySchema),
   asyncHandler(async (_request, response) => {
     const { userId, ...range } = response.locals.query as z.infer<
@@ -1103,7 +1104,7 @@ telecallingAdminRouter.get(
 /** Settings, delivery configuration, the next run, and one page of run history. */
 telecallingAdminRouter.get(
   '/reports/daily-email',
-  requireRole('admin'),
+  requirePermission('telecalling.reports.daily_email'),
   validateQuery(dailyReportStatusQuerySchema),
   asyncHandler(async (_request, response) => {
     const status = await dailyReportStatus(response.locals.query as DailyReportStatusQuery);
@@ -1120,7 +1121,7 @@ telecallingAdminRouter.get(
  */
 telecallingAdminRouter.get(
   '/reports/daily-email/preview',
-  requireRole('admin'),
+  requirePermission('telecalling.reports.daily_email'),
   validateQuery(dailyReportPreviewQuerySchema),
   asyncHandler(async (_request, response) => {
     const { date } = response.locals.query as DailyReportPreviewQuery;
@@ -1131,7 +1132,7 @@ telecallingAdminRouter.get(
 /** Sends a finished day's report now — to the recipients, or with `toMe` to the caller only. */
 telecallingAdminRouter.post(
   '/reports/daily-email/send',
-  ...write('admin'),
+  ...write('telecalling.reports.daily_email'),
   validateBody(dailyReportSendSchema),
   asyncHandler(async (request, response) => {
     const result = await sendDailyReportNow(
@@ -1160,7 +1161,7 @@ telecallingAdminRouter.post(
 /** The blank template, as a file download (the browser opens it with the session cookie). */
 telecallingAdminRouter.get(
   '/lead-imports/template',
-  requireRole('manager'),
+  requirePermission('telecalling.imports.manage'),
   asyncHandler(async (_request, response) => {
     const file = await buildLeadImportTemplate();
     response.setHeader('Content-Type', XLSX_CONTENT_TYPE);
@@ -1179,7 +1180,7 @@ telecallingAdminRouter.get(
  */
 telecallingAdminRouter.post(
   '/lead-imports',
-  ...write('manager'),
+  ...write('telecalling.imports.manage'),
   leadImportLimiter,
   uploadLeadImportFile,
   validateBody(leadImportPreviewSchema),
@@ -1195,7 +1196,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.get(
   '/lead-imports',
-  requireRole('manager'),
+  requirePermission('telecalling.imports.manage'),
   validateQuery(leadImportListQuerySchema),
   asyncHandler(async (request, response) => {
     const result = await listLeadImports(response.locals.query as LeadImportListQuery, request.actor!);
@@ -1206,7 +1207,7 @@ telecallingAdminRouter.get(
 /** Rows to fix (by default: not imported, skipped or failed) as CSV, original columns first. */
 telecallingAdminRouter.get(
   '/lead-imports/:id/rows.csv',
-  requireRole('manager'),
+  requirePermission('telecalling.imports.manage'),
   validateQuery(leadImportRowsCsvQuerySchema),
   asyncHandler(async (request, response) => {
     const { fileName, csv } = await buildLeadImportRowsCsv(
@@ -1224,7 +1225,7 @@ telecallingAdminRouter.get(
 /** One import and one page of its rows (`page`, `pageSize` ≤ 100, `outcome`, `state`). */
 telecallingAdminRouter.get(
   '/lead-imports/:id',
-  requireRole('manager'),
+  requirePermission('telecalling.imports.manage'),
   validateQuery(leadImportDetailQuerySchema),
   asyncHandler(async (request, response) => {
     const result = await getLeadImport(
@@ -1238,7 +1239,7 @@ telecallingAdminRouter.get(
 /** The next batch. The client calls it until `done`; every call is safe to repeat. */
 telecallingAdminRouter.post(
   '/lead-imports/:id/commit',
-  ...write('manager'),
+  ...write('telecalling.imports.manage'),
   validateBody(leadImportCommitSchema),
   asyncHandler(async (request, response) => {
     const result = await commitLeadImportBatch(
@@ -1253,7 +1254,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.post(
   '/lead-imports/:id/cancel',
-  ...write('manager'),
+  ...write('telecalling.imports.manage'),
   asyncHandler(async (request, response) => {
     const result = await cancelLeadImport(parseId(request.params.id), request.actor!, clientIp(request));
     response.json({ success: true, ...result });
@@ -1266,7 +1267,7 @@ telecallingAdminRouter.post(
 
 telecallingAdminRouter.get(
   '/lead-sources',
-  requireRole('supervisor'),
+  requirePermission('telecalling.lead_sources.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, items: await listLeadSources(false) });
   }),
@@ -1287,7 +1288,7 @@ const leadSourceSchema = z.object({
 
 telecallingAdminRouter.put(
   '/lead-sources',
-  ...write('admin'),
+  ...write('telecalling.settings.manage'),
   validateBody(leadSourceSchema),
   asyncHandler(async (request, response) => {
     const input = request.body as z.infer<typeof leadSourceSchema>;
@@ -1328,7 +1329,7 @@ const auditQuerySchema = paginationSchema.extend({
  */
 telecallingAdminRouter.get(
   '/audit-logs',
-  requireRole('manager'),
+  requirePermission('telecalling.audit.view'),
   validateQuery(auditQuerySchema),
   asyncHandler(async (_request, response) => {
     const result = await listAuditLogs(response.locals.query as z.infer<typeof auditQuerySchema>);
@@ -1342,7 +1343,7 @@ telecallingAdminRouter.get(
 
 telecallingAdminRouter.get(
   '/settings',
-  requireRole('manager'),
+  requirePermission('telecalling.settings.view'),
   asyncHandler(async (_request, response) => {
     response.json({ success: true, items: await listSettings() });
   }),
@@ -1362,7 +1363,7 @@ const settingWriteSchema = z.object({
 
 telecallingAdminRouter.put(
   '/settings',
-  ...write('admin'),
+  ...write('telecalling.settings.manage'),
   validateBody(settingWriteSchema),
   asyncHandler(async (request, response) => {
     const { key, value: submitted } = request.body as z.infer<typeof settingWriteSchema>;
@@ -1406,7 +1407,7 @@ const broadcastSchema = z.object({
 
 telecallingAdminRouter.post(
   '/broadcast',
-  ...write('manager'),
+  ...write('telecalling.broadcast.send'),
   validateBody(broadcastSchema),
   asyncHandler(async (request, response) => {
     const { title, body, employeeIds } = request.body as z.infer<typeof broadcastSchema>;

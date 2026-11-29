@@ -1,6 +1,8 @@
 import { withTransaction } from '../../../db/pool';
 import { badRequest, conflict, notFound } from '../../../utils/httpError';
 import { logger } from '../../../utils/logger';
+import { accountForProfile, claimAccountForAdmin } from '../../accounts/account.service';
+import { syncLegacyRole } from '../../accounts/rbac.service';
 import { companyToday } from '../calendar/calendar.service';
 import type { HrEmployeeProfile } from '../hr.schema';
 import { hashHrPassword, nextHrEmployeeCode } from '../hrAuth.service';
@@ -103,11 +105,15 @@ function checkDateOfBirth(value: string | null | undefined): void {
  * a code collision exactly like signup does: two creations at once (or a creation racing
  * a signup) both compute the same next number, and the unique index decides. An email
  * collision is terminal and reported against the field.
+ *
+ * The HR profile joins the person's JMK account. When they already have one (they use
+ * the telecaller app), the password chosen here becomes theirs in every app and their
+ * other sessions end; `existingAccount` lets the screen say so.
  */
 export async function createEmployee(
   input: EmployeeCreateInput,
   approvedBy: number | null,
-): Promise<{ id: number; employeeCode: string }> {
+): Promise<{ id: number; employeeCode: string; existingAccount: boolean }> {
   const email = input.email.trim().toLowerCase();
 
   if (await hrEmailTaken(email)) {
@@ -123,23 +129,28 @@ export async function createEmployee(
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const employeeCode = await nextHrEmployeeCode();
     try {
-      const id = await insertEmployee({
-        employeeCode,
-        name: input.name,
-        email,
-        phone: input.phone,
-        passwordHash,
-        role: input.role,
-        departmentId: input.departmentId ?? null,
-        designationId: input.designationId ?? null,
-        managerId: input.managerId ?? null,
-        joiningDate: input.joiningDate ?? null,
-        employmentType: input.employmentType,
-        employmentStatus: input.employmentStatus,
-        approvedBy,
+      const { id, existingAccount } = await withTransaction(async (connection) => {
+        const claim = await claimAccountForAdmin(connection, { email, name: input.name, passwordHash });
+        const insertedId = await insertEmployee(connection, {
+          accountId: claim.accountId,
+          employeeCode,
+          name: input.name,
+          email,
+          phone: input.phone,
+          passwordHash,
+          role: input.role,
+          departmentId: input.departmentId ?? null,
+          designationId: input.designationId ?? null,
+          managerId: input.managerId ?? null,
+          joiningDate: input.joiningDate ?? null,
+          employmentType: input.employmentType,
+          employmentStatus: input.employmentStatus,
+          approvedBy,
+        });
+        return { id: insertedId, existingAccount: claim.existing };
       });
-      logger.info('HR employee created by an administrator', { id, employeeCode, by: approvedBy });
-      return { id, employeeCode };
+      logger.info('HR employee created by an administrator', { id, employeeCode, existingAccount, by: approvedBy });
+      return { id, employeeCode, existingAccount };
     } catch (error) {
       if (!isDuplicateKey(error)) throw error;
       if (await hrEmailTaken(email)) {
@@ -284,6 +295,14 @@ export async function updateEmployee(id: number, input: EmployeePatchInput): Pro
       throw badRequest('Another change to the reporting line was saved at the same moment. Reload and try again.');
     }
     throw error;
+  }
+
+  // A new HR app role here, where an administrator has chosen this account's HR roles
+  // (migration 043), swaps the built-in level among them; custom roles stay.
+  const roleChange = changes.find((change) => change.field === 'role');
+  if (roleChange && typeof roleChange.after === 'string') {
+    const account = await accountForProfile('hr_users', id);
+    await syncLegacyRole(null, account?.id ?? null, 'hrm', roleChange.after);
   }
 
   return changes;

@@ -67,6 +67,8 @@ export type HrTickResult = {
   judgedDays: number;
   /** Earned Leave days credited for last month; 0 on every tick but the month's first. */
   earnedLeaveCredits: number;
+  /** Approval tasks escalated because they waited past their stage's hours (phase 6). */
+  escalatedTasks: number;
   /** One entry per job that failed. The other jobs still ran. */
   failures: string[];
 };
@@ -286,6 +288,7 @@ export async function runHrSchedulerTick(now: Date = new Date()): Promise<HrTick
     checkOutReminders: 0,
     judgedDays: 0,
     earnedLeaveCredits: 0,
+    escalatedTasks: 0,
     failures: [],
   };
 
@@ -302,6 +305,16 @@ export async function runHrSchedulerTick(now: Date = new Date()): Promise<HrTick
     ['sweep', async () => void (result.closedSessions = await sweepStaleSessions())],
     ['check_in_reminders', async () => void (result.checkInReminders = await checkInReminders(now))],
     ['check_out_reminders', async () => void (result.checkOutReminders = await checkOutReminders(now))],
+    // Approval workflows: escalate what has waited too long, and keep workflows in step
+    // with their requests. Loaded lazily — the engine reaches most of the HR module.
+    [
+      'workflow_escalations',
+      async () => {
+        const { escalateDueTasks, sweepWorkflows } = await import('../workflow/workflow.engine');
+        result.escalatedTasks = await escalateDueTasks();
+        await sweepWorkflows();
+      },
+    ],
   ];
 
   for (const [name, job] of jobs) {
@@ -317,7 +330,8 @@ export async function runHrSchedulerTick(now: Date = new Date()): Promise<HrTick
       result.checkInReminders +
       result.checkOutReminders +
       result.judgedDays +
-      result.earnedLeaveCredits >
+      result.earnedLeaveCredits +
+      result.escalatedTasks >
     0
   ) {
     logger.info('HR scheduler tick', {
@@ -326,6 +340,7 @@ export async function runHrSchedulerTick(now: Date = new Date()): Promise<HrTick
       checkOutReminders: result.checkOutReminders,
       judgedDays: result.judgedDays,
       earnedLeaveCredits: result.earnedLeaveCredits,
+      escalatedTasks: result.escalatedTasks,
     });
   }
   return result;

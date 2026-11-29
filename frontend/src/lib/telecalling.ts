@@ -1458,10 +1458,10 @@ export const telecallingApi = {
     role: EmployeeRole;
     employeeCode?: string;
   }) =>
-    adminRequest<{ employee: Employee }>(`${BASE}/employees`, {
+    adminRequest<{ employee: Employee; existingAccount?: boolean }>(`${BASE}/employees`, {
       method: 'POST',
       body,
-    }).then((r) => r.employee),
+    }).then((r) => ({ employee: r.employee, existingAccount: r.existingAccount === true })),
 
   /**
    * Partial update: a key left out is left unchanged, and only an explicit null clears.

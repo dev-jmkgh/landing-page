@@ -10,6 +10,7 @@ import type { PoolConnection } from 'mysql2/promise';
 import { LOCAL_TODAY } from '../attendance/attendance.schema';
 import type { HalfDay, LeaveKind } from '../calendar/calendar.service';
 import type { Page } from '../hr.schema';
+import { createdFields, creatorValues, type CreatedVia, type Creator } from '../onBehalf';
 import { teamCondition, type TeamScope } from '../team/teamScope';
 import type { Reviewer } from '../attendance/regularisation.service';
 import type { LedgerEntry, LedgerEntryKind, LeaveRequest, LeaveStatus, LeaveType } from './leave.schema';
@@ -353,6 +354,8 @@ export interface LeaveRequestRow extends RowDataPacket {
   reviewed_at: Date | string | null;
   review_note: string | null;
   cancelled_at: Date | string | null;
+  created_via: CreatedVia;
+  created_by_name: string | null;
   created_at: Date | string;
   can_cancel: number;
 }
@@ -378,7 +381,7 @@ const REQUEST_SELECT = `
          DATE_FORMAT(r.requested_end_date, '%Y-%m-%d')   AS requested_end_date,
          r.requested_half_day, r.requested_days,
          r.reviewer_type, r.reviewer_name, r.reviewed_at, r.review_note,
-         r.cancelled_at, r.created_at,
+         r.cancelled_at, r.created_via, r.created_by_name, r.created_at,
          (r.status = 'pending' OR (r.status = 'approved' AND r.start_date > ${LOCAL_TODAY})) AS can_cancel
     FROM hr_leave_requests r
     JOIN hr_users u       ON u.id = r.user_id
@@ -424,6 +427,7 @@ export function toLeaveRequest(row: LeaveRequestRow): LeaveRequest {
     reviewedAt: iso(row.reviewed_at),
     reviewNote: row.review_note,
     cancelledAt: iso(row.cancelled_at),
+    ...createdFields(row),
     createdAt: new Date(row.created_at).toISOString(),
     canCancel: Number(row.can_cancel) === 1,
   };
@@ -482,13 +486,16 @@ export async function insertRequest(
     reason: string;
     clientKey: string;
     compOffEarnedOn: string | null;
+    /** Set when HR raises it for the employee (migration 044). */
+    creator?: Creator | null;
   },
 ): Promise<number> {
   const result = await run(
     db,
     `INSERT INTO hr_leave_requests
-       (user_id, leave_type_id, start_date, end_date, half_day, comp_off_earned_on, days, reason, status, client_key)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+       (user_id, leave_type_id, start_date, end_date, half_day, comp_off_earned_on, days, reason, status, client_key,
+        created_via, created_by_account_id, created_by_name)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
     [
       input.userId,
       input.leaveTypeId,
@@ -499,6 +506,7 @@ export async function insertRequest(
       input.days,
       input.reason,
       input.clientKey,
+      ...creatorValues(input.creator),
     ],
   );
   return result.insertId;

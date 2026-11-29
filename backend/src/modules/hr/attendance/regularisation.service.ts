@@ -2,6 +2,7 @@ import { execute, query, queryOne, type RowDataPacket } from '../../../db/pool';
 import { logger } from '../../../utils/logger';
 import type { Page } from '../hr.schema';
 import { notifyHr } from '../notifications/hrNotifications.repository';
+import { createdFields, creatorValues, type CreatedVia, type Creator } from '../onBehalf';
 import {
   COMPANY_UTC_OFFSET,
   LOCAL_TODAY,
@@ -43,6 +44,8 @@ interface Row extends RowDataPacket {
   reviewed_at: Date | string | null;
   review_note: string | null;
   reviewer_name: string | null;
+  created_via: CreatedVia;
+  created_by_name: string | null;
   created_at: Date | string;
 }
 
@@ -62,6 +65,7 @@ function toRecord(row: Row): Regularisation {
     reviewedAt: iso(row.reviewed_at),
     reviewNote: row.review_note,
     reviewerName: row.reviewer_name,
+    ...createdFields(row),
     createdAt: new Date(row.created_at).toISOString(),
   };
 }
@@ -76,7 +80,8 @@ const SELECT = `
          u.name AS employee_name, u.employee_code,
          DATE_FORMAT(r.work_date, '%Y-%m-%d') AS work_date,
          r.requested_check_in_at, r.requested_check_out_at,
-         r.reason, r.status, r.reviewed_at, r.review_note, r.reviewer_name, r.created_at
+         r.reason, r.status, r.reviewed_at, r.review_note, r.reviewer_name,
+         r.created_via, r.created_by_name, r.created_at
     FROM hr_regularisations r
     JOIN hr_users u ON u.id = r.user_id
 `;
@@ -100,7 +105,13 @@ export type RaiseResult =
  * in Node. `LOCAL_TODAY` is the company's calendar day; a Node-side `new Date()` is the
  * server's, and the two differ for five and a half hours out of every twenty-four.
  */
-export async function raise(userId: number, input: RaiseInput): Promise<RaiseResult> {
+export async function raise(
+  userId: number,
+  input: RaiseInput,
+  /** HR raising it for the employee on the website (migration 044). */
+  options: { creator?: Creator | null; approveNow?: boolean } = {},
+): Promise<RaiseResult> {
+  const creator = options.creator ?? null;
   const bounds = await queryOne<RowDataPacket & { is_future: number; is_too_old: number }>(
     `SELECT (? > ${LOCAL_TODAY}) AS is_future,
             (? < DATE_SUB(${LOCAL_TODAY}, INTERVAL ? DAY)) AS is_too_old`,
@@ -134,13 +145,14 @@ export async function raise(userId: number, input: RaiseInput): Promise<RaiseRes
    */
   const result = await execute(
     `INSERT INTO hr_regularisations
-       (user_id, work_date, requested_check_in_at, requested_check_out_at, reason)
+       (user_id, work_date, requested_check_in_at, requested_check_out_at, reason,
+        created_via, created_by_account_id, created_by_name)
      VALUES (?, ?,
              CASE WHEN ? IS NULL THEN NULL
                   ELSE CONVERT_TZ(CAST(CONCAT(?, ' ', ?) AS DATETIME), '${COMPANY_UTC_OFFSET}', '+00:00') END,
              CASE WHEN ? IS NULL THEN NULL
                   ELSE CONVERT_TZ(CAST(CONCAT(?, ' ', ?) AS DATETIME), '${COMPANY_UTC_OFFSET}', '+00:00') END,
-             ?)`,
+             ?, ?, ?, ?)`,
     [
       userId,
       input.workDate,
@@ -151,13 +163,41 @@ export async function raise(userId: number, input: RaiseInput): Promise<RaiseRes
       input.workDate,
       input.checkOutAt ? `${input.checkOutAt}:00` : null,
       input.reason,
+      ...creatorValues(creator),
     ],
   );
 
-  logger.info('HR regularisation raised', { userId, workDate: input.workDate });
+  logger.info('HR regularisation raised', {
+    userId,
+    workDate: input.workDate,
+    onBehalfOf: creator ? { accountId: creator.accountId } : undefined,
+  });
 
-  const row = await queryOne<Row>(`${SELECT} WHERE r.id = ?`, [result.insertId]);
-  return { ok: true, request: toRecord(row!) };
+  const request = toRecord((await queryOne<Row>(`${SELECT} WHERE r.id = ?`, [result.insertId]))!);
+
+  // Who decides it is its workflow's (phase 6); loaded lazily, as the engine calls back here.
+  const { startWorkflowQuietly } = await import('../workflow/workflow.engine');
+  await startWorkflowQuietly('regularisation', request.id);
+
+  // Raised for them: told, unless it is approved at once (the approval's notice says so).
+  if (creator && !options.approveNow) await announceRaisedForYou(request, creator);
+
+  return { ok: true, request };
+}
+
+/**
+ * Tells the employee HR raised a correction for them. Also sent by the route when an
+ * "approve now" is refused, since the approval's notice will then not come.
+ */
+export async function announceRaisedForYou(request: Regularisation, creator: Creator): Promise<void> {
+  await notifyHr({
+    userIds: [request.userId],
+    kind: 'added_for_you',
+    title: `${creator.name} raised an attendance correction for you`,
+    body: `For ${request.workDate}. HR will decide on it.`,
+    entityType: 'regularisation',
+    entityId: request.id,
+  });
 }
 
 /** One page of an employee's own requests, newest first. */
@@ -214,7 +254,26 @@ export async function findById(id: number): Promise<Regularisation | null> {
   return row ? toRecord(row) : null;
 }
 
-export type DecisionResult = { ok: true } | { ok: false; reason: 'not_pending' };
+/**
+ * A refusal carries the sentence to show: `not_pending` when somebody decided first,
+ * `incomplete` when the correction cannot be turned into a working session (see `approve`).
+ */
+export type DecisionResult = { ok: true } | { ok: false; reason: 'not_pending' | 'incomplete'; message: string };
+
+const ALREADY_DECIDED = { ok: false, reason: 'not_pending', message: 'That request has already been decided.' } as const;
+
+/** `09:00` on the company clock, for a UTC instant. */
+function wallClock(at: Date): string {
+  const local = new Date(at.getTime() + 330 * 60_000);
+  return local.toISOString().slice(11, 16);
+}
+
+/** "Your correction", or — raised for them by HR — "The correction Asha raised for you". */
+function correctionSubject(request: Regularisation): string {
+  return request.createdVia === 'on_behalf'
+    ? `The correction ${request.createdByName ?? 'HR'} raised for you`
+    : 'Your correction';
+}
 
 /**
  * Who decided. `type` names the id space: 'admin' is the admin portal's actor, 'manager'
@@ -241,6 +300,59 @@ export async function approve(
   reviewer: Reviewer,
   note: string | null,
 ): Promise<DecisionResult> {
+  const pending = await findById(id);
+  if (!pending || pending.status !== 'pending') return ALREADY_DECIDED;
+
+  /*
+   * BOTH ENDS OF THE SESSION, worked out before anything is written. A correction may give
+   * only one time — "I forgot to check out; I left at 18:00" — and the other end is the one
+   * the day already has: its first check-in, or its last check-out. Written with a NULL
+   * start, the session insert failed after the request had already been marked approved,
+   * leaving an approved correction with nothing behind it. Now a correction that cannot
+   * make a whole session is refused, and stays pending, with the reason.
+   */
+  const existing = await queryOne<
+    RowDataPacket & { first_in: Date | string | null; last_out: Date | string | null; open_sessions: number | string | null }
+  >(
+    `SELECT MIN(s.started_at) AS first_in, MAX(s.ended_at) AS last_out, SUM(s.ended_at IS NULL) AS open_sessions
+       FROM hr_attendance a
+       JOIN hr_attendance_sessions s ON s.attendance_id = a.id
+      WHERE a.user_id = ? AND a.work_date = ?`,
+    [pending.userId, pending.workDate],
+  );
+  const inAt = pending.requestedCheckInAt
+    ? new Date(pending.requestedCheckInAt)
+    : existing?.first_in
+      ? new Date(existing.first_in)
+      : null;
+  const outAt = pending.requestedCheckOutAt
+    ? new Date(pending.requestedCheckOutAt)
+    : existing?.last_out && Number(existing.open_sessions ?? 0) === 0
+      ? new Date(existing.last_out)
+      : null;
+
+  if (!inAt) {
+    return {
+      ok: false,
+      reason: 'incomplete',
+      message: `There is no check-in on ${pending.workDate} to go with this check-out time. It needs a check-in time too: reject it and raise one with both times.`,
+    };
+  }
+  if (!outAt) {
+    return {
+      ok: false,
+      reason: 'incomplete',
+      message: `There is no finished check-out on ${pending.workDate} to go with this check-in time. It needs a check-out time too: reject it and raise one with both times.`,
+    };
+  }
+  if (outAt.getTime() <= inAt.getTime()) {
+    return {
+      ok: false,
+      reason: 'incomplete',
+      message: `The check-out (${wallClock(outAt)}) would be at or before the check-in (${wallClock(inAt)}). A shift past midnight cannot be corrected this way; correct the day on the attendance page instead.`,
+    };
+  }
+
   const moved = await execute(
     `UPDATE hr_regularisations
         SET status = 'approved', reviewed_by = ?, reviewer_type = ?, reviewer_name = ?,
@@ -249,13 +361,9 @@ export async function approve(
     [reviewer.id, reviewer.type, reviewer.name, note, id],
   );
 
-  if (moved.affectedRows === 0) return { ok: false, reason: 'not_pending' };
+  if (moved.affectedRows === 0) return ALREADY_DECIDED;
 
-  const request = await findById(id);
-  if (!request) return { ok: false, reason: 'not_pending' };
-
-  const inAt = request.requestedCheckInAt ? new Date(request.requestedCheckInAt) : null;
-  const outAt = request.requestedCheckOutAt ? new Date(request.requestedCheckOutAt) : null;
+  const request = (await findById(id)) ?? pending;
 
   /*
    * Upsert the day, because it may or may not exist: a forgotten check-OUT leaves a row
@@ -321,7 +429,7 @@ export async function approve(
     userIds: [request.userId],
     kind: 'regularisation_approved',
     title: 'Attendance correction approved',
-    body: `Your correction for ${request.workDate} was approved${note ? `: ${note}` : '.'}`,
+    body: `${correctionSubject(request)} for ${request.workDate} was approved${note ? `: ${note}` : '.'}`,
     entityType: 'regularisation',
     entityId: id,
   });
@@ -343,7 +451,7 @@ export async function reject(
     [reviewer.id, reviewer.type, reviewer.name, note, id],
   );
 
-  if (result.affectedRows === 0) return { ok: false, reason: 'not_pending' };
+  if (result.affectedRows === 0) return ALREADY_DECIDED;
 
   const request = await findById(id);
   if (request) {
@@ -351,7 +459,7 @@ export async function reject(
       userIds: [request.userId],
       kind: 'regularisation_rejected',
       title: 'Attendance correction not approved',
-      body: `Your correction for ${request.workDate} was not approved${note ? `: ${note}` : '.'}`,
+      body: `${correctionSubject(request)} for ${request.workDate} was not approved${note ? `: ${note}` : '.'}`,
       entityType: 'regularisation',
       entityId: id,
     });

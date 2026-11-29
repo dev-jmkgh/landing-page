@@ -471,7 +471,7 @@ export function EmployeesPanel({ onUnauthorized }: { onUnauthorized: () => void 
     setCreating(true);
 
     try {
-      const created = await telecallingApi.createEmployee({
+      const { employee: created, existingAccount } = await telecallingApi.createEmployee({
         name: form.name.trim(),
         email: form.email.trim().toLowerCase(),
         phone: form.phone.trim() || null,
@@ -481,7 +481,9 @@ export function EmployeesPanel({ onUnauthorized }: { onUnauthorized: () => void 
       });
 
       setNotice(
-        `${created.name} added as ${EMPLOYEE_ROLE_LABELS[created.role]} (${created.employeeCode}). Give them the password you just set — it cannot be retrieved later.`,
+        existingAccount
+          ? `${created.name} added as ${EMPLOYEE_ROLE_LABELS[created.role]} (${created.employeeCode}). They already had a JMK account, so the password you set is now their password for every JMK app, and they have been signed out of the others. Give it to them directly — it cannot be retrieved later.`
+          : `${created.name} added as ${EMPLOYEE_ROLE_LABELS[created.role]} (${created.employeeCode}). Give them the password you just set — it cannot be retrieved later.`,
       );
       setForm(BLANK);
       setShowForm(false);

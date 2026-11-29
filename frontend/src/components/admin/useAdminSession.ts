@@ -1,8 +1,155 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { ApiError, adminApi } from '@/lib/api';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { ApiError, adminApi, type AdminSessionInfo, type LauncherApp } from '@/lib/api';
 import { BASE_PATH } from '@/lib/paths';
+import { approvalsApi, selfServiceApi, type SelfService } from '@/lib/selfService';
+
+/**
+ * Which applications the signed-in person can open, and whether "Accounts and access"
+ * is theirs — from the session check, for the app switcher and the sidebar.
+ *
+ * A small module store rather than a prop: every admin screen already calls
+ * `useAdminSession`, and the shell that shows the switcher is rendered by each of them,
+ * so publishing it here reaches the shell without threading it through every screen.
+ * `null` until the session check has answered.
+ */
+export type AdminAccess = {
+  apps: LauncherApp[];
+  canManageAccess: boolean;
+  canManageRoles: boolean;
+  /** Every permission the person holds. The server checks each request regardless. */
+  permissions: ReadonlySet<string>;
+  /** Their own HR profile, for the "My HR" pages (phase 7). */
+  selfService: SelfService;
+  /**
+   * Requests waiting in their approval inbox, for the sidebar's count and for showing
+   * Approvals at all. Null until known; 0 for someone who approves nothing.
+   */
+  approvalsPending: number | null;
+  /** Whether Permission (a few hours off) is offered. Null until known. */
+  permissionEnabled: boolean | null;
+};
+
+let currentAccess: AdminAccess | null = null;
+const accessListeners = new Set<() => void>();
+
+function publishAccess(next: AdminAccess | null): void {
+  currentAccess = next;
+  for (const listener of accessListeners) listener();
+}
+
+/** Changes part of the published access, if a session is still published. */
+function updateAccess(patch: Partial<AdminAccess>): void {
+  if (currentAccess) publishAccess({ ...currentAccess, ...patch });
+}
+
+/** They have an HR profile of their own. */
+export function hasHrProfile(access: AdminAccess): boolean {
+  return access.selfService.hr !== null;
+}
+
+/**
+ * My HR's own pages (attendance, leave, payslips…) are theirs: an HR profile, and not an
+ * administrator. Administrators — whoever manages Accounts & access — only approve and
+ * manage on the website, even when an HR profile is linked to their account (one made to
+ * try the HR app, say); the HR app on their phone is unaffected.
+ */
+export function hasOwnHrPages(access: AdminAccess): boolean {
+  return hasHrProfile(access) && !access.canManageAccess;
+}
+
+/** Approves by role: manages a team, or holds any HR approval permission. */
+export function approvesByPermission(access: AdminAccess): boolean {
+  for (const code of access.permissions) {
+    if (code === 'hrm.team.manage' || /^hrm\.[a-z_]+\.approve$/.test(code)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether the approval inbox is theirs: they approve by role, or something is waiting for
+ * them anyway (named in a workflow, or standing in for someone).
+ */
+export function isApprover(access: AdminAccess): boolean {
+  return approvesByPermission(access) || (access.approvalsPending ?? 0) > 0;
+}
+
+/** They open HR management on the website: the HR office. */
+export function hasHrOffice(access: AdminAccess): boolean {
+  return access.apps.some((app) => app.code === 'hrm');
+}
+
+/**
+ * Where the approval inbox lives. For the HR office it is a section of HR management, beside
+ * the leave and requests it decides; My HR shows it only to approvers outside the office
+ * (team managers), so nobody sees two inboxes or a "My HR" they have no use for.
+ */
+export const HR_APPROVALS_PATH = '/admin/hr/?section=approvals';
+
+/** Whether `/api/approvals` can answer for them at all: it needs HR Management. */
+function mayHaveApprovals(access: AdminAccess): boolean {
+  return hasHrProfile(access) || hasHrOffice(access);
+}
+
+/**
+ * Asks how many approvals are waiting, and publishes the count. Called after the session
+ * check, and by the inbox after each decision so the sidebar's count follows.
+ */
+export async function refreshApprovalsPending(): Promise<void> {
+  const access = currentAccess;
+  if (!access) return;
+  const pending = mayHaveApprovals(access) ? await approvalsApi.count().catch(() => 0) : 0;
+  updateAccess({ approvalsPending: pending });
+}
+
+/**
+ * The two facts the sidebar needs beyond the session itself: how many approvals wait, and
+ * whether Permission is offered. Asked once per page, in parallel, after the session.
+ * A failure is not an error worth showing here: the count falls back to none, and an
+ * unknown policy leaves Permission in the sidebar for its own page to explain.
+ */
+async function loadSidebarFacts(access: AdminAccess): Promise<void> {
+  const [pending, permissionEnabled] = await Promise.all([
+    mayHaveApprovals(access) ? approvalsApi.count().catch(() => 0) : Promise.resolve(0),
+    hasHrProfile(access)
+      ? selfServiceApi.permissions
+          .policy()
+          .then((policy) => policy.enabled)
+          .catch(() => null)
+      : Promise.resolve(false),
+  ]);
+  updateAccess({ approvalsPending: pending, permissionEnabled });
+}
+
+const DEFAULT_LANDING = '/admin/telecalling/';
+
+/**
+ * Where someone lands after signing in: Home for anyone with an office area (Telecalling,
+ * HR management, the website's records, Administration), else their own My HR.
+ */
+export function landingPath(
+  session: Pick<AdminSessionInfo, 'apps' | 'canManageAccess' | 'canManageRoles' | 'selfService'>,
+): string {
+  // Home, for anyone with an office area: what needs them now, and their usual pages.
+  if ((session.apps?.length ?? 0) > 0 || session.canManageAccess || session.canManageRoles) return HOME_PATH;
+  if (session.selfService?.hr) return '/admin/me/';
+  return DEFAULT_LANDING;
+}
+
+/** The admin Home (`/admin/`). */
+export const HOME_PATH = '/admin/';
+
+export function useAdminAccess(): AdminAccess | null {
+  return useSyncExternalStore(
+    (listener) => {
+      accessListeners.add(listener);
+      return () => accessListeners.delete(listener);
+    },
+    () => currentAccess,
+    () => null,
+  );
+}
 
 /**
  * The admin session, and the redirect to the sign-in page when there isn't one.
@@ -83,6 +230,17 @@ export function useAdminSession(): AdminSession {
       .session()
       .then((value) => {
         if (cancelled) return;
+        const access: AdminAccess = {
+          apps: value.apps ?? [],
+          canManageAccess: value.canManageAccess === true,
+          canManageRoles: value.canManageRoles === true,
+          permissions: new Set(value.permissions ?? []),
+          selfService: { hr: value.selfService?.hr ?? null },
+          approvalsPending: null,
+          permissionEnabled: null,
+        };
+        publishAccess(access);
+        void loadSidebarFacts(access);
         setEmail(value.email);
         setStatus('signedIn');
       })

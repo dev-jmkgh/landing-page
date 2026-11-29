@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { AREAS } from '@/components/admin/AdminNav';
 import { AdminShell } from '@/components/admin/AdminShell';
 import { AdminSessionLoader } from '@/components/admin/Loader';
-import { useAdminSession } from '@/components/admin/useAdminSession';
+import { ApprovalsPanel } from '@/components/admin/me/ApprovalsPanel';
+import { approvesByPermission, useAdminAccess, useAdminSession } from '@/components/admin/useAdminSession';
 import { FormAlert } from '@/components/forms/Fields';
 import { HrAttendancePanel } from './HrAttendancePanel';
 import { HrAuditPanel } from './HrAuditPanel';
@@ -15,8 +16,11 @@ import { HrEmployeesPanel } from './HrEmployeesPanel';
 import { HrLeavePanel } from './HrLeavePanel';
 import { HrOrganisationPanel } from './HrOrganisationPanel';
 import { HrPayrollPanel } from './HrPayrollPanel';
+import { HrPermissionPanel } from './HrPermissionPanel';
+import { HrReportingPanel } from './HrReportingPanel';
 import { HrReportsPanel } from './HrReportsPanel';
 import { HrRequestsPanel } from './HrRequestsPanel';
+import { HrWorkflowsPanel } from './HrWorkflowsPanel';
 import { HrWorkplacesPanel } from './HrWorkplacesPanel';
 
 /**
@@ -41,16 +45,20 @@ const SECTIONS = HR.items;
 
 type Section =
   | 'dashboard'
+  | 'approvals'
   | 'people'
   | 'attendance'
   | 'corrections'
   | 'leave'
+  | 'permission'
   | 'requests'
   | 'documents'
   | 'payroll'
   | 'reports'
   | 'workplaces'
   | 'organisation'
+  | 'reporting'
+  | 'workflows'
   | 'audit';
 
 /** Where HR opens: the day at a glance, then whatever needs a decision. */
@@ -103,6 +111,7 @@ function useSection(): [Section, (next: Section) => void] {
 
 export function HrApp() {
   const { status, email, configError, handleUnauthorized, signOut } = useAdminSession();
+  const access = useAdminAccess();
   const [section, setSection] = useSection();
 
   if (status === 'checking') {
@@ -127,6 +136,14 @@ export function HrApp() {
   // rather than flashing an empty screen on the way out.
   if (status !== 'signedIn') return null;
 
+  /*
+   * Whether Approvals is theirs can wait on the inbox count (someone standing in for an
+   * approver holds no approving role). Until it is known, wait rather than flash "no access".
+   */
+  if (section === 'approvals' && access !== null && access.approvalsPending === null && !approvesByPermission(access)) {
+    return <AdminSessionLoader />;
+  }
+
   const label = SECTIONS.find((item) => item.key === section)?.label ?? 'HR';
 
   return (
@@ -147,6 +164,7 @@ export function HrApp() {
       {section === 'dashboard' ? (
         <HrDashboardPanel onUnauthorized={handleUnauthorized} />
       ) : null}
+      {section === 'approvals' ? <ApprovalsPanel onUnauthorized={handleUnauthorized} /> : null}
       {section === 'people' ? <HrEmployeesPanel onUnauthorized={handleUnauthorized} /> : null}
       {section === 'attendance' ? (
         <HrAttendancePanel onUnauthorized={handleUnauthorized} />
@@ -155,6 +173,9 @@ export function HrApp() {
         <HrCorrectionsPanel onUnauthorized={handleUnauthorized} />
       ) : null}
       {section === 'leave' ? <HrLeavePanel onUnauthorized={handleUnauthorized} /> : null}
+      {section === 'permission' ? (
+        <HrPermissionPanel onUnauthorized={handleUnauthorized} />
+      ) : null}
       {section === 'requests' ? <HrRequestsPanel onUnauthorized={handleUnauthorized} /> : null}
       {section === 'documents' ? (
         <HrDocumentsPanel onUnauthorized={handleUnauthorized} />
@@ -167,6 +188,8 @@ export function HrApp() {
       {section === 'organisation' ? (
         <HrOrganisationPanel onUnauthorized={handleUnauthorized} />
       ) : null}
+      {section === 'reporting' ? <HrReportingPanel onUnauthorized={handleUnauthorized} /> : null}
+      {section === 'workflows' ? <HrWorkflowsPanel onUnauthorized={handleUnauthorized} /> : null}
       {section === 'audit' ? <HrAuditPanel onUnauthorized={handleUnauthorized} /> : null}
     </AdminShell>
   );

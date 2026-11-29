@@ -2,6 +2,7 @@ import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/prom
 import { withTransaction } from '../../../db/pool';
 import { conflict, notFound } from '../../../utils/httpError';
 import { logger } from '../../../utils/logger';
+import { accountForProfile, revokeAccountSessions, setAccountPassword } from '../../accounts/account.service';
 import { companyToday } from '../calendar/calendar.service';
 import { hashHrPassword, revokeAllHrSessions } from '../hrAuth.service';
 
@@ -41,12 +42,13 @@ export type PasswordResetResult = { name: string; employeeCode: string; sessions
 
 /**
  * Replaces the employee's password with one the administrator chose, and signs them out
- * of the HR app on every phone.
+ * on every phone.
  *
- * Signing out is the point of a reset as much as the new password is: whoever knew the
- * old one, or holds a phone that was signed in with it, is out. Access tokens already
- * issued stay valid for their remaining few minutes — the same as switching an account
- * off — because they are stateless and short-lived by design.
+ * The password is their ACCOUNT's (migration 040): it changes in every JMK app they use,
+ * and every app's sessions end. Signing out is the point of a reset as much as the new
+ * password is: whoever knew the old one, or holds a phone that was signed in with it, is
+ * out. Access tokens already issued stay valid for their remaining few minutes — the same
+ * as switching an account off — because they are stateless and short-lived by design.
  *
  * The administrator hands the new password over in person; it is never emailed. A
  * password in an inbox outlives the reason it was sent.
@@ -55,20 +57,21 @@ export async function resetEmployeePassword(id: number, password: string): Promi
   // Hashed before the transaction: bcrypt at cost 12 is slow on purpose, and the row
   // lock should not be held for it.
   const hash = await hashHrPassword(password);
+  const linked = await accountForProfile('hr_users', id);
 
-  const account = await withTransaction(async (connection) => {
+  const outcome = await withTransaction(async (connection) => {
     const row = await lockAccount(connection, id);
-    if (!row) throw notFound('Employee not found.');
+    if (!row || !linked) throw notFound('Employee not found.');
     if (row.deleted_at) {
       throw conflict(`${row.name} has been deleted, so their password cannot be reset.`, 'employee_deleted');
     }
-    await run(connection, 'UPDATE hr_users SET password_hash = ? WHERE id = ?', [hash, id]);
-    return row;
+    await setAccountPassword(connection, linked.id, hash);
+    const revoked = await revokeAccountSessions(connection, linked.id);
+    return { row, revoked };
   });
 
-  const sessionsRevoked = await revokeAllHrSessions(id);
-  logger.info('HR password reset by an administrator', { id, sessionsRevoked });
-  return { name: account.name, employeeCode: account.employee_code, sessionsRevoked };
+  logger.info('HR password reset by an administrator', { id, sessionsRevoked: outcome.revoked });
+  return { name: outcome.row.name, employeeCode: outcome.row.employee_code, sessionsRevoked: outcome.revoked };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -174,7 +177,7 @@ export async function deleteEmployee(id: number, actorName: string | null): Prom
       `UPDATE hr_requests
           SET status = 'cancelled', resolved_at = NOW(), resolved_by_name = ?, resolution_note = ?,
               last_activity_at = NOW()
-        WHERE user_id = ? AND status IN ('open','in_progress')`,
+        WHERE user_id = ? AND status IN ('pending','open','in_progress')`,
       [by, CLOSED_NOTE, id],
     );
 

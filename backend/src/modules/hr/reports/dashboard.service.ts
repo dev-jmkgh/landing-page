@@ -1,5 +1,5 @@
 import { query, queryOne, type RowDataPacket } from '../../../db/pool';
-import { hasHrRole } from '../../../middleware/hrActor';
+import { can } from '../../accounts/rbac.service';
 import type { AttendanceDay, WorkMode } from '../attendance/attendance.schema';
 import {
   assignmentFor,
@@ -164,7 +164,7 @@ export async function employeeDashboard(actor: HrActor): Promise<EmployeeDashboa
     latestHrNotifications(userId, 3),
     latestApprovedPayslip(userId),
     upcomingHolidays(today),
-    hasHrRole(actor.role, 'hr_manager') ? teamPending(actor) : Promise.resolve(null),
+    can(actor, 'hrm.team.manage') ? teamPending(actor) : Promise.resolve(null),
   ]);
 
   return {

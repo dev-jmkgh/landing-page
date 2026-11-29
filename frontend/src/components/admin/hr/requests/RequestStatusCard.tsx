@@ -17,11 +17,15 @@ import {
   type ProfileUpdatePayload,
 } from '@/lib/hrRequests';
 import { Tag } from '../../telecalling/shared';
+import { sectionLinkProps } from '../dashboard/sectionLink';
 import { HrDialog, writeFailure } from '../leave/shared';
 import { ProfileDiffTable, type ProfileChange } from './ProfileDiff';
 
 /**
  * Moving a request: Start (open → in progress), Resolve, Reject.
+ *
+ * A request still waiting for its approval steps is not HR's to move yet: it is approved or
+ * declined under Approvals, and only then (for a type HR handles afterwards) lands here open.
  *
  * The note is the employee's explanation and travels to them verbatim; a rejection
  * cannot be sent without one (the server refuses it too). Resolving is final — the
@@ -124,7 +128,18 @@ export function RequestStatusCard({
 
       {error ? <FormAlert variant="error">{error}</FormAlert> : null}
 
-      {!active ? (
+      {request.status === 'pending' ? (
+        <p className="hrq-waiting">
+          <Icon name="info" size={15} />
+          <span>
+            Waiting for approval. It is decided under{' '}
+            <a className="tc-link" {...sectionLinkProps('approvals')}>
+              Approvals
+            </a>
+            .
+          </span>
+        </p>
+      ) : !active ? (
         <dl className="admin-detail">
           {request.status === 'cancelled' ? (
             <div className="admin-detail__row">
@@ -134,7 +149,13 @@ export function RequestStatusCard({
           ) : (
             <>
               <div className="admin-detail__row">
-                <dt className="admin-detail__label">{request.status === 'resolved' ? 'Resolved by' : 'Rejected by'}</dt>
+                <dt className="admin-detail__label">
+                  {request.status === 'resolved'
+                    ? 'Resolved by'
+                    : request.status === 'approved'
+                      ? 'Approved by'
+                      : 'Rejected by'}
+                </dt>
                 <dd>{request.resolvedByName ?? 'Not recorded'}</dd>
               </div>
               <div className="admin-detail__row">

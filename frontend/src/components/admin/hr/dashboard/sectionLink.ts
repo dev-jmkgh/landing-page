@@ -16,10 +16,12 @@ import type { MouseEvent } from 'react';
 
 export type HrSectionKey =
   | 'dashboard'
+  | 'approvals'
   | 'people'
   | 'attendance'
   | 'corrections'
   | 'leave'
+  | 'permission'
   | 'requests'
   | 'documents'
   | 'payroll'

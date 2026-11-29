@@ -18,15 +18,20 @@ export const HR_REQUEST_CATEGORIES = [
 ] as const;
 export type HrRequestCategory = (typeof HR_REQUEST_CATEGORIES)[number];
 
-export const HR_REQUEST_STATUSES = ['open', 'in_progress', 'resolved', 'rejected', 'cancelled'] as const;
+/**
+ * `pending`  — waiting for its approval steps (a request type with steps, migration 046)
+ * `open`     — with HR, nobody has picked it up (approved first, for a type with steps)
+ * `approved` — approved, and nothing more is needed (a type whose approval completes it)
+ */
+export const HR_REQUEST_STATUSES = ['pending', 'open', 'in_progress', 'approved', 'resolved', 'rejected', 'cancelled'] as const;
 export type HrRequestStatus = (typeof HR_REQUEST_STATUSES)[number];
 
-/** Still waiting on somebody: the employee may comment and cancel, HR may decide. */
-export const ACTIVE_REQUEST_STATUSES: readonly HrRequestStatus[] = ['open', 'in_progress'];
+/** Still waiting on somebody: the employee may comment and cancel; HR may decide an open one. */
+export const ACTIVE_REQUEST_STATUSES: readonly HrRequestStatus[] = ['pending', 'open', 'in_progress'];
 
 /**
- * List filters. Besides each status, `active` (open + in progress) and `closed`
- * (resolved, rejected, cancelled) — the two tabs an inbox actually has.
+ * List filters. Besides each status, `active` (pending, open, in progress) and `closed`
+ * (approved, resolved, rejected, cancelled) — the two tabs an inbox actually has.
  */
 export const HR_REQUEST_STATUS_FILTERS = [...HR_REQUEST_STATUSES, 'active', 'closed'] as const;
 export type HrRequestStatusFilter = (typeof HR_REQUEST_STATUS_FILTERS)[number];
@@ -152,25 +157,52 @@ function optionalLongText(max: number, message: string) {
     .refine((value) => value === null || value.length <= max, { message });
 }
 
+/**
+ * A subject, when one is given. Required for a type with no form of its own (the service
+ * says so); a type with a form is named by its type when none is given.
+ */
+const optionalSubject = z
+  .union([z.string(), z.null()])
+  .optional()
+  .transform((value) => {
+    const cleaned = (value ?? '').replace(/\s+/g, ' ').trim();
+    return cleaned.length === 0 ? null : cleaned;
+  })
+  .refine((value) => value === null || value.length >= 3, { message: 'Add a short subject (at least 3 characters).' })
+  .refine((value) => value === null || value.length <= 160, { message: 'Keep the subject to 160 characters or fewer.' });
+
+/** A request type, by id (migration 046); the old apps send a category instead. */
+const requestTypeIdField = z.coerce
+  .number({ invalid_type_error: 'Choose what the request is about.' })
+  .int()
+  .positive('Choose what the request is about.')
+  .optional();
+
+/** The form's answers, by field key. Checked against the type's form by the service. */
+const answersField = z.record(z.unknown()).optional();
+
 export const createRequestSchema = z
   .object({
-    category: z.enum(HR_REQUEST_CATEGORIES, {
-      errorMap: () => ({ message: 'Choose what the request is about.' }),
-    }),
-    subject: z
-      .string({ required_error: 'Add a short subject.' })
-      .transform((value) => value.replace(/\s+/g, ' ').trim())
-      .pipe(
-        z
-          .string()
-          .min(3, 'Add a short subject (at least 3 characters).')
-          .max(160, 'Keep the subject to 160 characters or fewer.'),
-      ),
+    requestTypeId: requestTypeIdField,
+    category: z
+      .enum(HR_REQUEST_CATEGORIES, {
+        errorMap: () => ({ message: 'Choose what the request is about.' }),
+      })
+      .optional(),
+    subject: optionalSubject,
     details: optionalLongText(2000, 'Keep the details to 2000 characters or fewer.'),
+    answers: answersField,
     payload: z.unknown().optional(),
     clientKey: clientKeyField,
   })
   .superRefine((value, context) => {
+    if (value.requestTypeId === undefined && value.category === undefined) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['requestTypeId'], message: 'Choose what the request is about.' });
+      return;
+    }
+    // A type by id: whether it is a profile update is the service's to say.
+    if (value.category === undefined) return;
+
     const hasPayload = value.payload !== undefined && value.payload !== null;
 
     if (value.category !== 'profile_update') {
@@ -213,14 +245,54 @@ export const createRequestSchema = z
     const parsed =
       value.category === 'profile_update' ? profileUpdatePayloadSchema.safeParse(value.payload) : null;
     return {
-      category: value.category,
+      requestTypeId: value.requestTypeId ?? null,
+      category: value.category ?? null,
       subject: value.subject,
       details: value.details,
+      answers: value.answers ?? null,
       clientKey: value.clientKey,
       payload: parsed?.success ? (parsed.data as ProfileUpdatePayload) : null,
     };
   });
 export type CreateRequestInput = z.infer<typeof createRequestSchema>;
+
+/**
+ * HR raising a request FOR an employee (migration 044) — a letter they asked for by phone,
+ * say. Never a profile update: HR changes the employee's details on their record directly.
+ */
+export const adminCreateRequestSchema = z
+  .object({
+    userId: z.coerce.number({ invalid_type_error: 'Choose an employee.' }).int().positive('Choose an employee.'),
+    requestTypeId: requestTypeIdField,
+    category: z
+      .enum(
+        HR_REQUEST_CATEGORIES.filter((category) => category !== 'profile_update') as [
+          Exclude<HrRequestCategory, 'profile_update'>,
+          ...Exclude<HrRequestCategory, 'profile_update'>[],
+        ],
+        { errorMap: () => ({ message: 'Choose what the request is about. (Change their details on their record instead.)' }) },
+      )
+      .optional(),
+    subject: optionalSubject,
+    details: optionalLongText(2000, 'Keep the details to 2000 characters or fewer.'),
+    answers: answersField,
+    clientKey: clientKeyField,
+  })
+  .superRefine((value, context) => {
+    if (value.requestTypeId === undefined && value.category === undefined) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['requestTypeId'], message: 'Choose what the request is about.' });
+    }
+  })
+  .transform((value) => ({
+    userId: value.userId,
+    requestTypeId: value.requestTypeId ?? null,
+    category: value.category ?? null,
+    subject: value.subject,
+    details: value.details,
+    answers: value.answers ?? null,
+    clientKey: value.clientKey,
+  }));
+export type AdminCreateRequestInput = z.infer<typeof adminCreateRequestSchema>;
 
 export const commentSchema = z.object({
   body: z
@@ -236,6 +308,7 @@ export const requestListQuerySchema = pageQuerySchema.extend({
 
 export const adminRequestListQuerySchema = requestListQuerySchema.extend({
   category: z.enum(HR_REQUEST_CATEGORIES).optional(),
+  requestTypeId: z.coerce.number().int().positive().optional(),
   userId: z.coerce.number().int().positive().optional(),
   q: z
     .string()
@@ -340,14 +413,31 @@ export type BroadcastInput = z.infer<typeof broadcastSchema>;
 /* Records                                                                     */
 /* -------------------------------------------------------------------------- */
 
+/** One answer of a request type's form, as asked (migration 046). */
+export type HrRequestAnswer = {
+  key: string;
+  label: string;
+  kind: 'text' | 'long_text' | 'number' | 'date' | 'yes_no' | 'choice';
+  value: string | number | boolean | null;
+  /** The value for people: "Yes", "3 Dec 2026", "25,000"; "—" when not answered. */
+  text: string;
+};
+
 export type HrRequest = {
   id: number;
   userId: number;
   employeeName: string;
   employeeCode: string;
   category: HrRequestCategory;
+  /** Its request type (migration 046), and the type's name — what the request is. */
+  requestTypeId: number | null;
+  typeName: string;
   subject: string;
   details: string | null;
+  /** The type's form as answered; [] for a type without one. */
+  answers: HrRequestAnswer[];
+  /** It went through approval steps: its progress is at /api/approvals/records/hr_request/:id. */
+  hasApproval: boolean;
   /** Only for `profile_update`; null for every other category. */
   payload: ProfileUpdatePayload | null;
   status: HrRequestStatus;
@@ -355,10 +445,13 @@ export type HrRequest = {
   resolvedAt: string | null;
   resolutionNote: string | null;
   lastActivityAt: string;
+  /** 'on_behalf' when HR raised it for the employee (migration 044), with who did. */
+  createdVia: 'self' | 'on_behalf';
+  createdByName: string | null;
   createdAt: string;
   /** Timeline entries somebody wrote — comments, and status changes that carried a note. */
   commentCount: number;
-  /** Whether the EMPLOYEE may still withdraw it (open or in progress). */
+  /** Whether the EMPLOYEE may still withdraw it (pending, open or in progress). */
   canCancel: boolean;
 };
 

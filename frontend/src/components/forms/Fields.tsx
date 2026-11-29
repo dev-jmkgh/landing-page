@@ -73,6 +73,8 @@ function describedBy(hint: string | undefined, error: string | undefined, hintId
 
 type TextFieldProps = BaseProps & {
   type?: 'text' | 'email' | 'tel' | 'password' | 'url';
+  /** The on-screen keyboard to offer, e.g. `numeric` for a code. */
+  inputMode?: 'text' | 'numeric' | 'email' | 'tel';
   value: string;
   placeholder?: string;
   maxLength?: number;
@@ -84,6 +86,7 @@ export function TextField({
   label,
   name,
   type = 'text',
+  inputMode,
   value,
   onChange,
   onBlur,
@@ -115,6 +118,7 @@ export function TextField({
         id={id}
         name={name}
         type={type}
+        inputMode={inputMode}
         value={value}
         onChange={(event: ChangeEvent<HTMLInputElement>) => onChange(event.target.value)}
         onBlur={onBlur}

@@ -14,6 +14,7 @@ import {
   type CreateRequestInput,
 } from './requests.schema';
 import { addComment, cancelRequest, createRequest, requestDetail } from './requests.service';
+import { listRequestTypes } from './requestTypes';
 
 /**
  * HR requests raised by the employee — the HR app, Bearer-only through `requireHrActor`.
@@ -34,7 +35,32 @@ function parseId(value: string | undefined): number {
   return result.data;
 }
 
-/** `?status=open|in_progress|resolved|rejected|cancelled|active|closed&page&pageSize` — newest activity first. */
+/**
+ * What an employee can ask for (migration 046): every request type on offer, each with its
+ * form and whether it goes through approval first. "Profile update" is not here — it is
+ * asked for from the profile, with the changed details. Declared before `/:id`.
+ */
+hrRequestsRouter.get(
+  '/types',
+  asyncHandler(async (_request, response) => {
+    const types = (await listRequestTypes({ activeOnly: true })).filter((type) => type.category !== 'profile_update');
+    response.json({
+      success: true,
+      items: types.map((type) => ({
+        id: type.id,
+        name: type.name,
+        description: type.description,
+        category: type.category,
+        isSystem: type.isSystem,
+        fields: type.fields,
+        needsApproval: type.needsApproval,
+        afterApproval: type.afterApproval,
+      })),
+    });
+  }),
+);
+
+/** `?status=pending|open|in_progress|approved|resolved|rejected|cancelled|active|closed&page&pageSize` — newest activity first. */
 hrRequestsRouter.get(
   '/',
   validateQuery(requestListQuerySchema),

@@ -7,6 +7,8 @@ import {
   type SqlParam,
 } from '../../../db/pool';
 import type { Page } from '../hr.schema';
+import { createdFields, creatorValues, type CreatedVia, type Creator } from '../onBehalf';
+import { answerText, parseAnswers, type Answer } from './requestTypes';
 import {
   ACTIVE_REQUEST_STATUSES,
   PROFILE_UPDATE_FIELDS,
@@ -17,6 +19,17 @@ import {
   type HrRequestStatusFilter,
   type ProfileUpdatePayload,
 } from './requests.schema';
+
+/** The name a request without a type row is shown under: its old category's. */
+const CATEGORY_NAMES: Record<HrRequestCategory, string> = {
+  profile_update: 'Profile update',
+  letter: 'Letter',
+  payroll: 'Payroll',
+  attendance: 'Attendance',
+  leave: 'Leave',
+  it: 'IT',
+  other: 'Other',
+};
 
 /**
  * SQL for `hr_requests` and `hr_request_comments` (migration 029).
@@ -30,14 +43,20 @@ interface RequestRow extends RowDataPacket {
   employee_name: string;
   employee_code: string;
   category: HrRequestCategory;
+  request_type_id: number | null;
+  type_name: string | null;
   subject: string;
   details: string | null;
   payload: unknown;
+  answers: unknown;
+  has_workflow: number | string | null;
   status: HrRequestStatus;
   resolved_by_name: string | null;
   resolved_at: Date | string | null;
   resolution_note: string | null;
   last_activity_at: Date | string;
+  created_via: CreatedVia;
+  created_by_name: string | null;
   created_at: Date | string;
   comment_count: number | string;
 }
@@ -90,14 +109,19 @@ function toRequest(row: RequestRow): HrRequest {
     employeeName: row.employee_name,
     employeeCode: row.employee_code,
     category: row.category,
+    requestTypeId: row.request_type_id === null ? null : Number(row.request_type_id),
+    typeName: row.type_name ?? CATEGORY_NAMES[row.category] ?? 'HR request',
     subject: row.subject,
     details: row.details,
+    answers: parseAnswers(row.answers).map((answer: Answer) => ({ ...answer, text: answerText(answer) })),
+    hasApproval: Number(row.has_workflow ?? 0) > 0,
     payload: row.category === 'profile_update' ? parsePayload(row.payload) : null,
     status: row.status,
     resolvedByName: row.resolved_by_name,
     resolvedAt: iso(row.resolved_at),
     resolutionNote: row.resolution_note,
     lastActivityAt: new Date(row.last_activity_at).toISOString(),
+    ...createdFields(row),
     createdAt: new Date(row.created_at).toISOString(),
     commentCount: Number(row.comment_count ?? 0),
     canCancel: ACTIVE_REQUEST_STATUSES.includes(row.status),
@@ -123,13 +147,16 @@ function toComment(row: CommentRow): HrRequestComment {
  */
 const REQUEST_SELECT = `
   SELECT r.id, r.user_id, u.name AS employee_name, u.employee_code,
-         r.category, r.subject, r.details, r.payload, r.status,
+         r.category, r.request_type_id, t.name AS type_name, r.subject, r.details, r.payload, r.answers, r.status,
          r.resolved_by_name, r.resolved_at, r.resolution_note,
-         r.last_activity_at, r.created_at,
+         r.last_activity_at, r.created_via, r.created_by_name, r.created_at,
          (SELECT COUNT(*) FROM hr_request_comments c
-           WHERE c.request_id = r.id AND c.body IS NOT NULL) AS comment_count
+           WHERE c.request_id = r.id AND c.body IS NOT NULL) AS comment_count,
+         (SELECT COUNT(*) FROM wf_instances i
+           WHERE i.record_type = 'hr_request' AND i.record_id = r.id) AS has_workflow
     FROM hr_requests r
     JOIN hr_users u ON u.id = r.user_id
+    LEFT JOIN hr_request_types t ON t.id = r.request_type_id
 `;
 
 /**
@@ -153,8 +180,8 @@ export async function findRequestByClientKey(userId: number, clientKey: string):
 }
 
 function statusCondition(filter: HrRequestStatusFilter, params: SqlParam[]): string {
-  if (filter === 'active') return "r.status IN ('open', 'in_progress')";
-  if (filter === 'closed') return "r.status IN ('resolved', 'rejected', 'cancelled')";
+  if (filter === 'active') return "r.status IN ('pending', 'open', 'in_progress')";
+  if (filter === 'closed') return "r.status IN ('approved', 'resolved', 'rejected', 'cancelled')";
   params.push(filter);
   return 'r.status = ?';
 }
@@ -163,6 +190,7 @@ export type RequestListFilters = {
   userId?: number;
   status?: HrRequestStatusFilter;
   category?: HrRequestCategory;
+  requestTypeId?: number;
   q?: string;
   page: number;
   pageSize: number;
@@ -192,6 +220,10 @@ export async function listRequests(
     conditions.push('r.category = ?');
     params.push(filters.category);
   }
+  if (filters.requestTypeId !== undefined) {
+    conditions.push('r.request_type_id = ?');
+    params.push(filters.requestTypeId);
+  }
   if (filters.q) {
     const term = `%${filters.q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
     conditions.push('(r.subject LIKE ? OR u.name LIKE ? OR u.employee_code LIKE ? OR u.email LIKE ?)');
@@ -208,7 +240,7 @@ export async function listRequests(
   const orderBy =
     order === 'activity'
       ? 'r.last_activity_at DESC, r.id DESC'
-      : `CASE r.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END,
+      : `CASE r.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END,
          r.created_at ASC, r.id ASC`;
 
   // LIMIT/OFFSET interpolated: Zod-validated positive integers, pageSize capped at 100.
@@ -227,11 +259,11 @@ export async function listRequests(
   };
 }
 
-/** An employee's requests still waiting on somebody: open + in progress. */
+/** An employee's requests still waiting on somebody: pending approval, open, in progress. */
 export async function countActiveForUser(userId: number): Promise<number> {
   const row = await queryOne<RowDataPacket & { total: number }>(
     `SELECT COUNT(*) AS total FROM hr_requests
-      WHERE user_id = ? AND status IN ('open', 'in_progress')`,
+      WHERE user_id = ? AND status IN ('pending', 'open', 'in_progress')`,
     [userId],
   );
   return Number(row?.total ?? 0);
@@ -309,6 +341,7 @@ export type LockedRequest = {
   id: number;
   userId: number;
   category: HrRequestCategory;
+  requestTypeId: number | null;
   subject: string;
   status: HrRequestStatus;
   payload: ProfileUpdatePayload | null;
@@ -321,7 +354,7 @@ export async function lockRequestTx(
   ownerId?: number,
 ): Promise<LockedRequest | null> {
   const [rows] = await connection.execute<RowDataPacket[]>(
-    `SELECT id, user_id, category, subject, status, payload
+    `SELECT id, user_id, category, request_type_id, subject, status, payload
        FROM hr_requests
       WHERE id = ?${ownerId === undefined ? '' : ' AND user_id = ?'}
       FOR UPDATE`,
@@ -333,6 +366,7 @@ export async function lockRequestTx(
     id: Number(row.id),
     userId: Number(row.user_id),
     category: row.category as HrRequestCategory,
+    requestTypeId: row.request_type_id === null ? null : Number(row.request_type_id),
     subject: String(row.subject),
     status: row.status as HrRequestStatus,
     payload: row.category === 'profile_update' ? parsePayload(row.payload) : null,
@@ -375,22 +409,34 @@ export async function insertRequestTx(
   input: {
     userId: number;
     category: HrRequestCategory;
+    requestTypeId: number | null;
     subject: string;
     details: string | null;
     payload: ProfileUpdatePayload | null;
+    answers: Answer[];
+    /** `pending` for a type with approval steps; `open` otherwise. */
+    status: 'pending' | 'open';
     clientKey: string;
+    /** Set when HR raises it for the employee (migration 044). */
+    creator?: Creator | null;
   },
 ): Promise<number> {
   const [result] = await connection.execute<ResultSetHeader>(
-    `INSERT INTO hr_requests (user_id, category, subject, details, payload, client_key, last_activity_at)
-     VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+    `INSERT INTO hr_requests
+       (user_id, category, request_type_id, subject, details, payload, answers, status, client_key, last_activity_at,
+        created_via, created_by_account_id, created_by_name)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?)`,
     [
       input.userId,
       input.category,
+      input.requestTypeId,
       input.subject,
       input.details,
       input.payload ? JSON.stringify(input.payload) : null,
+      input.answers.length > 0 ? JSON.stringify(input.answers) : null,
+      input.status,
       input.clientKey,
+      ...creatorValues(input.creator),
     ],
   );
   return result.insertId;

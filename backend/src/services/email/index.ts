@@ -41,6 +41,8 @@ export {
   type EmployeeVerificationEmailData,
 } from './templates/employeeVerification';
 
+export { passwordResetEmail, type PasswordResetEmailData } from './templates/passwordReset';
+
 export {
   stockbotLevelsEmail,
   stockbotBreakoutsEmail,

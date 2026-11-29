@@ -1,7 +1,8 @@
 import type { PoolConnection } from 'mysql2/promise';
 import { withTransaction } from '../../../db/pool';
 import { badRequest, notFound } from '../../../utils/httpError';
-import { canActOnOwner, hasRole, ownershipScope, type Actor } from '../actor';
+import { can } from '../../accounts/rbac.service';
+import { canActOnOwner, ownershipScope, type Actor } from '../actor';
 import { recordActivityTx } from '../activity/activity.repository';
 import { formatCompanyDateTime } from '../companyTime';
 import { lockAssignableEmployeeTx } from '../employees/employee.repository';
@@ -76,7 +77,7 @@ export async function resolveFollowUpAssigneeTx(
   connection: PoolConnection,
   { actor, explicit, leadOwner }: { actor: Actor; explicit?: number | null; leadOwner: number | null },
 ): Promise<number | null> {
-  const supervisorOrAbove = hasRole(actor, 'supervisor');
+  const supervisorOrAbove = can(actor, 'telecalling.followups.manage');
 
   if (supervisorOrAbove && explicit !== undefined && explicit !== null) {
     const chosen = await lockAssignableEmployeeTx(connection, explicit);

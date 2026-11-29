@@ -132,6 +132,9 @@ export type LeaveRequest = {
   reviewedAt: string | null;
   reviewNote: string | null;
   cancelledAt: string | null;
+  /** 'on_behalf' when HR raised it for the employee (migration 044), with who did. */
+  createdVia: 'self' | 'on_behalf';
+  createdByName: string | null;
   createdAt: string;
   /** Whether the EMPLOYEE may still withdraw it: pending, or approved and not yet begun. */
   canCancel: boolean;
@@ -225,13 +228,13 @@ const halfStepDays = (message: string) =>
 
 const yearField = z.coerce.number().int().min(2000).max(2100);
 
-/** An optional note on a decision. Blank means none. */
+/** An optional note on a decision. Blank — or null, as the website sends it — means none. */
 export const decisionSchema = z.object({
   note: z
     .string()
     .trim()
     .max(500, 'Keep the note to 500 characters or fewer.')
-    .optional()
+    .nullish()
     .transform((value) => (value && value.length > 0 ? value : null)),
 });
 export type DecisionInput = z.infer<typeof decisionSchema>;
@@ -272,6 +275,34 @@ export const previewQuerySchema = z.object({
   halfDay: z.enum(HALF_DAYS).default('none'),
   compOffEarnedOn: calendarDateField.optional(),
 });
+
+/* -------------------------------------------------------------------------- */
+/* HR applying for an employee (migration 044)                                 */
+/* -------------------------------------------------------------------------- */
+
+const employeeField = z.coerce
+  .number({ invalid_type_error: 'Choose an employee.' })
+  .int()
+  .positive('Choose an employee.');
+
+/** The employee's form, plus who it is for and whether to approve it at once. */
+export const adminApplySchema = applySchema.extend({
+  userId: employeeField,
+  /** Needs `hrm.leave.approve` as well as `hrm.leave.create`. */
+  approveNow: z.boolean().default(false),
+  /** The decision note when approving at once. Blank means none. */
+  note: z
+    .string()
+    .trim()
+    .max(500, 'Keep the note to 500 characters or fewer.')
+    .nullish()
+    .transform((value) => (value && value.length > 0 ? value : null)),
+});
+export type AdminApplyInput = z.infer<typeof adminApplySchema>;
+
+export const adminPreviewQuerySchema = previewQuerySchema.extend({ userId: employeeField });
+
+export const employeeQuerySchema = z.object({ userId: employeeField });
 
 export const yearQuerySchema = z.object({ year: yearField.optional() });
 
